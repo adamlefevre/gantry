@@ -16,6 +16,7 @@ import {
   type Effort,
   type ResolvedAgentConfig
 } from "./agentConfig";
+import { UsageMeter } from "./pricing";
 import { prepareEditArguments } from "./tools/editMatching";
 import { DEFAULT_READ_LIMIT, FileTools, MAX_LINE_LENGTH } from "./tools/fileTools";
 
@@ -66,7 +67,18 @@ export interface AgentTelemetry {
   agentConfigVersion: string;
   /** Hash of the config the run used, after the GANTRY_MODEL and GANTRY_EFFORT overrides. */
   agentConfigHash: string;
+  /** All tokens billed: input, output, cache writes and cache reads, every attempt included. */
   totalTokens: number;
+  /** Uncached input tokens, summed over every model call. */
+  inputTokens: number;
+  outputTokens: number;
+  /** Tokens written to the prompt cache. */
+  cacheWriteTokens: number;
+  cacheReadTokens: number;
+  /** What the run cost in USD at `priceTableVersion` prices; null if a model wasn't in the table. */
+  costUsd: number | null;
+  /** `version` of apps/control-plane/pricing.json used for `costUsd`. */
+  priceTableVersion: string;
   stepsCount: number;
   patch: string;
   /** The commit the sandbox checked out; null with no repo, or an older sandbox service. */
@@ -74,7 +86,10 @@ export interface AgentTelemetry {
   /** Whether the run can be verified: no `test:` in .gantry.yml means unverified (draft PR only). */
   verification: Verification;
   testCommand: string | null;
+  /** When the run started (the task's /start) and finished, ISO-8601 UTC, and the time between. */
+  startedAt: string;
   completedAt: string;
+  durationMs: number;
 }
 
 export interface RepoTarget {
@@ -101,6 +116,8 @@ export interface AgentLoopOptions {
   onAgentConfig?: (resolved: ResolvedAgentConfig) => void;
   /** Called once .gantry.yml has been read, before setup runs. */
   onConfig?: (config: GantryConfig, verification: Verification) => void;
+  /** When the task started; defaults to when the loop is called. Recorded with the duration. */
+  startedAt?: Date;
 }
 
 /** A tool the model can call: its definition, the schema its input must pass, and its body. */
@@ -112,6 +129,7 @@ interface AgentTool {
 
 export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTelemetry> {
   const { env, prompt, taskId, repo, onStep, onConfig, onAgentConfig } = options;
+  const startedAt = options.startedAt ?? new Date();
 
   const resolved = await resolveAgentConfig(
     { model: env.GANTRY_MODEL, effort: env.GANTRY_EFFORT },
@@ -396,7 +414,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
     const system = buildSystemPrompt({ repo, testCommand: config.test }, agentConfig);
     const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: prompt }];
     const useFallbacks = FALLBACK_MODELS.has(modelId);
-    let totalTokens = 0;
+    const meter = new UsageMeter();
 
     for (let turn = 0; turn < budgets.maxTurns; turn++) {
       const response = await client.beta.messages.create({
@@ -407,24 +425,19 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
         tools: offered.map((t) => t.definition),
         thinking: { type: "adaptive" },
         output_config: { effort },
-        // Caches the conversation so far; each turn re-reads it at a tenth of the input price.
+        // Caches the conversation so far; later turns re-read it at a cache-read price (see pricing.json).
         cache_control: { type: "ephemeral" },
         ...(useFallbacks ? { betas: [FALLBACK_BETA], fallbacks: "default" as const } : {})
       });
 
-      const usage = response.usage;
-      totalTokens +=
-        usage.input_tokens +
-        usage.output_tokens +
-        (usage.cache_creation_input_tokens ?? 0) +
-        (usage.cache_read_input_tokens ?? 0);
+      meter.add(response.usage, modelId);
 
       if (response.stop_reason === "refusal") {
         const category = response.stop_details?.category ?? "unspecified";
         throw new Error(`The model declined to continue (refusal category: ${category}).`);
       }
       // The token budget is spent: keep what the agent has done and stop, as at the turn budget.
-      if (budgets.maxTotalTokens !== null && totalTokens >= budgets.maxTotalTokens) break;
+      if (budgets.maxTotalTokens !== null && meter.totalTokens >= budgets.maxTotalTokens) break;
 
       messages.push({ role: "assistant", content: response.content });
       const toolUses = response.content.filter(
@@ -448,6 +461,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
 
     // Capture final patch
     const patchRes = (await callSandbox("/exec", { command: DIFF_COMMAND })) as { stdout: string };
+    const completedAt = new Date();
 
     return {
       taskId,
@@ -455,13 +469,18 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
       effort,
       agentConfigVersion: resolved.version,
       agentConfigHash: resolved.hash,
-      totalTokens,
+      totalTokens: meter.totalTokens,
+      ...meter.tokens,
+      costUsd: meter.costUsd,
+      priceTableVersion: meter.priceTableVersion,
       stepsCount: stepCounter,
       patch: patchRes.stdout || "",
       commitSha,
       verification,
       testCommand: config.test ?? null,
-      completedAt: new Date().toISOString()
+      startedAt: startedAt.toISOString(),
+      completedAt: completedAt.toISOString(),
+      durationMs: completedAt.getTime() - startedAt.getTime()
     };
   } finally {
     // Guarantees sandbox container teardown

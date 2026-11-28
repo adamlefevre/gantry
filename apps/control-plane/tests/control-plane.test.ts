@@ -6,6 +6,7 @@ import { MockGitHubServer } from "./mock-github-server";
 import { MockAnthropicServer, toolResultsIn } from "./mock-anthropic-server";
 import { DIFF_COMMAND } from "../src/agent";
 import agentConfigFile from "../agent-config.json";
+import pricingFile from "../pricing.json";
 
 let mf: Miniflare;
 let modalServer: MockModalServer;
@@ -732,6 +733,65 @@ describe("Telemetry in R2", () => {
     expect(JSON.stringify(request.body.system)).toContain(agentConfigFile.systemPrompt.intro[0]);
     const runCommand = (request.body.tools as Array<{ name: string; description?: string }>).find((t) => t.name === "runCommand");
     expect(runCommand?.description).toBe(agentConfigFile.tools.runCommand.join("\n"));
+  });
+
+  it("records the token split, cost and duration on the record and the task row", async () => {
+    const marker = "[telemetry-cost]";
+    anthropicServer.script(marker, [
+      {
+        toolCalls: [{ name: "runCommand", args: { command: "ls" } }],
+        usage: { input_tokens: 1000, output_tokens: 200, cache_creation_input_tokens: 4000, cache_read_input_tokens: 0 },
+      },
+      {
+        text: "Done.",
+        usage: { input_tokens: 50, output_tokens: 100, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000 },
+      },
+    ]);
+    const taskId = "telemetry-cost";
+    await startTask(taskId, { prompt: `${marker} hello`, repoUrl: "https://github.com/example/telemetry" });
+    const task = await waitForTask(taskId);
+    expect(task.status).toBe("RESOLVED");
+
+    const record = await telemetryFor(taskId);
+    expect(record).toMatchObject({
+      inputTokens: 1050,
+      outputTokens: 300,
+      cacheWriteTokens: 4300,
+      cacheReadTokens: 4000,
+      totalTokens: 9650,
+      priceTableVersion: pricingFile.version,
+    });
+    // Opus 5.5: 1050 x $4 + 300 x $20 + 4300 x $5 + 4000 x $0.20, per million tokens.
+    expect(record.costUsd).toBeCloseTo(0.0325, 6);
+
+    expect(Date.parse(record.startedAt)).toBeLessThanOrEqual(Date.parse(record.completedAt));
+    expect(record.durationMs).toBe(Date.parse(record.completedAt) - Date.parse(record.startedAt));
+    expect(task).toMatchObject({
+      started_at: record.startedAt,
+      completed_at: record.completedAt,
+      duration_ms: record.durationMs,
+      input_tokens: 1050,
+      output_tokens: 300,
+      cache_write_tokens: 4300,
+      cache_read_tokens: 4000,
+      total_tokens: 9650,
+      cost_usd: record.costUsd,
+      price_table_version: pricingFile.version,
+    });
+  });
+
+  it("puts the finish time on a failed run's row, with no tokens or cost", async () => {
+    const marker = "[telemetry-cost-failed]";
+    anthropicServer.script(marker, [{ status: 400 }]);
+    const taskId = "telemetry-cost-failed";
+    await startTask(taskId, { prompt: `${marker} hello`, repoUrl: "https://github.com/example/telemetry" });
+    const task = await waitForTask(taskId);
+    expect(task.status).toBe("FAILED");
+    expect(task.started_at).toBeTruthy();
+    expect(Date.parse(task.completed_at)).toBeGreaterThanOrEqual(Date.parse(task.started_at));
+    expect(task.duration_ms).toBe(Date.parse(task.completed_at) - Date.parse(task.started_at));
+    expect(task.cost_usd).toBeNull();
+    expect(task.total_tokens).toBeNull();
   });
 
   it("getDiff uses the same command, so the model sees new files too", async () => {
