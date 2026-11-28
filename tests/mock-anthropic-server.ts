@@ -27,6 +27,8 @@ export interface MockTurn {
   stopReason?: string;
   /** Wait this long before answering, to keep a task running while a test acts on it. */
   delayMs?: number;
+  /** The reply's `usage` in place of the default (10 input and 5 output tokens, no cache). */
+  usage?: Record<string, unknown>;
 }
 
 type Block = Record<string, any>;
@@ -111,7 +113,7 @@ export class MockAnthropicServer {
           stop_reason: turn.stopReason ?? (turn.toolCalls?.length ? "tool_use" : "end_turn"),
           stop_sequence: null,
           stop_details: null,
-          usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+          usage: turn.usage ?? { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
         });
       });
       this.server.listen(0, "127.0.0.1", () => {

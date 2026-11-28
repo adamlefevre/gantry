@@ -6,7 +6,7 @@
 
 1. Edit the file and bump `version` (for example `2026-11-22.1` to `2026-11-22.2`).
 2. Run `npm test`. A bad key, an unknown tool or a non-positive budget fails the tests, as it would fail a run.
-3. Compare runs by `agentConfigVersion` (or `agentConfigHash`) in telemetry.
+3. Compare runs by `agentConfigVersion` (or `agentConfigHash`) in telemetry, alongside each run's `costUsd`, token split and `durationMs`.
 
 `GANTRY_MODEL` and `GANTRY_EFFORT` override `model` and `effort` for every run without a code change. The hash includes them; the version doesn't.
 
@@ -25,3 +25,7 @@
 | `tools.<name>` | Offer this tool, with this description. Leave a tool out to stop offering it. |
 
 Placeholders: `{repoUrl}`, `{ref}` and `{testCommand}` in the prompt; `{readLimit}`, `{maxLineLength}` and `{testCommand}` in tool descriptions. Other braces are left as written.
+
+## Prices
+
+`apps/control-plane/pricing.json` holds the USD prices per million tokens used for each run's `costUsd`: input, output, 5-minute and 1-hour cache writes, and cache reads, per model. It's separate from this config, so a price change doesn't change `agentConfigHash`. When a price changes, edit it and bump its `version`; every record keeps the version it was priced with. A model that isn't in the table (set through `GANTRY_MODEL`, or a refusal fallback to one) gets a null cost rather than a guess, so add it before switching to it.

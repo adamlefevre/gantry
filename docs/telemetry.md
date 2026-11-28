@@ -18,13 +18,21 @@ The factory's only link to the lakehouse ([gantry-lakehouse](https://github.com/
 | `effort` | string | Effort level asked for: `GANTRY_EFFORT`, or `effort` in `agent-config.json`. Added with ADR 0006; older records lack it. |
 | `agentConfigVersion` | string | `version` from `apps/control-plane/agent-config.json`. Added with ADR 0006; older records lack it. |
 | `agentConfigHash` | string | 16 hex digits identifying the config the run used, after overrides (ADR 0006). Added with ADR 0006; older records lack it. |
-| `totalTokens` | number | |
+| `totalTokens` | number | All billed tokens: input, output, cache writes and cache reads, summed over every model call. Since the cost fields were added it also counts a refused attempt that a server-side fallback re-ran; before, only the attempt that answered. |
+| `inputTokens` | number | Uncached input tokens. Added with the cost fields; older records lack them. |
+| `outputTokens` | number | Output tokens, thinking included. |
+| `cacheWriteTokens` | number | Tokens written to the prompt cache. Gantry asks for 5-minute caching only. |
+| `cacheReadTokens` | number | Tokens read from the prompt cache. |
+| `costUsd` | number \| null | What the run cost in USD, from the token split and `priceTableVersion`'s prices, each attempt at the prices of the model that ran it. Null when a model, tier or speed isn't in that table. List prices: no discounts or credits. |
+| `priceTableVersion` | string | `version` of `apps/control-plane/pricing.json` used for `costUsd`. To re-price old runs, check out that version of the table. |
 | `stepsCount` | number | Agent loop steps used |
 | `commitSha` | string \| null | Commit the sandbox checked out; null with no repo. With `patch`, it says exactly what the diff applies to. Optional: older records lack it. |
 | `patch` | string | Final diff from the sandbox (`git add --all --intent-to-add && git diff`), so files the agent created are included |
 | `verification` | `"unverified"` \| `"pending"` | See `GLOSSARY.md` |
 | `testCommand` | string \| null | `test:` from `.gantry.yml` |
+| `startedAt` | string | ISO-8601 UTC: when the task's `/start` was accepted. Added with the cost fields; older records lack it. |
 | `completedAt` | string | ISO-8601 UTC |
+| `durationMs` | number | `completedAt` minus `startedAt`: setup, the agent loop and the final diff. |
 
 Fields added to v1 are optional for readers: records written before they existed don't have them. Adding a field is a v1 change; renaming, removing or retyping one needs v2.
 

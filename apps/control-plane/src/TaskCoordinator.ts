@@ -53,6 +53,18 @@ export interface TaskRecord {
   /** The agent config the run used (agent-config.json `version`, and the hash after overrides). */
   agent_config_version: string | null;
   agent_config_hash: string | null;
+  /** When the latest run started and finished, and its length. Finish fields are null while it runs. */
+  started_at: string | null;
+  completed_at: string | null;
+  duration_ms: number | null;
+  /** The latest run's tokens and cost (see AgentTelemetry). Null until a run returns telemetry. */
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_write_tokens: number | null;
+  cache_read_tokens: number | null;
+  total_tokens: number | null;
+  cost_usd: number | null;
+  price_table_version: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -122,6 +134,16 @@ export class TaskCoordinator extends DurableObject<Env> {
       ["issue_updated_at", "TEXT"],
       ["issue_sha256", "TEXT"],
       ["commit_sha", "TEXT"],
+      ["started_at", "TEXT"],
+      ["completed_at", "TEXT"],
+      ["duration_ms", "INTEGER"],
+      ["input_tokens", "INTEGER"],
+      ["output_tokens", "INTEGER"],
+      ["cache_write_tokens", "INTEGER"],
+      ["cache_read_tokens", "INTEGER"],
+      ["total_tokens", "INTEGER"],
+      ["cost_usd", "REAL"],
+      ["price_table_version", "TEXT"],
     ];
     for (const [col, type] of added) {
       if (!cols.includes(col)) this.sql.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
@@ -214,26 +236,28 @@ export class TaskCoordinator extends DurableObject<Env> {
     const { prompt, repo, issue } = input;
     const now = new Date().toISOString();
     this.sql.exec(
-      `INSERT INTO tasks (id, status, prompt, repo_url, ref, issue_number, issue_url, issue_updated_at, issue_sha256, created_at, updated_at)
-       VALUES (?, 'RUNNING', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO tasks (id, status, prompt, repo_url, ref, issue_number, issue_url, issue_updated_at, issue_sha256, started_at, created_at, updated_at)
+       VALUES (?, 'RUNNING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET status='RUNNING', prompt=excluded.prompt, repo_url=excluded.repo_url,
          ref=excluded.ref, issue_number=excluded.issue_number, issue_url=excluded.issue_url,
          issue_updated_at=excluded.issue_updated_at, issue_sha256=excluded.issue_sha256,
-         commit_sha=NULL, updated_at=excluded.updated_at`,
+         commit_sha=NULL, started_at=excluded.started_at, completed_at=NULL, duration_ms=NULL,
+         input_tokens=NULL, output_tokens=NULL, cache_write_tokens=NULL, cache_read_tokens=NULL,
+         total_tokens=NULL, cost_usd=NULL, price_table_version=NULL, updated_at=excluded.updated_at`,
       taskId, prompt, repo?.url ?? null, repo?.ref ?? null, issue?.number ?? null, issue?.url ?? null,
-      issue?.updatedAt ?? null, issue?.sha256 ?? null, now, now
+      issue?.updatedAt ?? null, issue?.sha256 ?? null, now, now, now
     );
 
     this.broadcast({ type: "TASK_STARTED", taskId, prompt, repo, issue });
 
     // Run execution loop in background
-    const sessionPromise = this.executeAgentSession(taskId, input);
+    const sessionPromise = this.executeAgentSession(taskId, input, new Date(now));
     this.ctx.waitUntil(sessionPromise);
 
     return Response.json({ success: true, taskId });
   }
 
-  async executeAgentSession(taskId: string, input: TaskInput): Promise<void> {
+  async executeAgentSession(taskId: string, input: TaskInput, startedAt: Date = new Date()): Promise<void> {
     const { prompt, repo } = input;
     let finalStatus: "RESOLVED" | "FAILED" = "RESOLVED";
     let telemetryData: AgentTelemetry | null = null;
@@ -244,6 +268,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         prompt,
         taskId,
         repo,
+        startedAt,
         onSession: ({ commit }) => {
           this.sql.exec(`UPDATE tasks SET commit_sha = ?, updated_at = ? WHERE id = ?`, commit, new Date().toISOString(), taskId);
         },
@@ -289,7 +314,20 @@ export class TaskCoordinator extends DurableObject<Env> {
       this.broadcast({ type: "TASK_ERROR", taskId, error: err.message });
     } finally {
       const now = new Date().toISOString();
-      this.sql.exec(`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?`, finalStatus, now, taskId);
+      // A failed run has no telemetry, but its finish time and length still go on the row.
+      const completedAt = telemetryData?.completedAt ?? now;
+      const durationMs = telemetryData?.durationMs ?? Date.parse(completedAt) - startedAt.getTime();
+      this.sql.exec(
+        `UPDATE tasks SET status = ?, completed_at = ?, duration_ms = ?, input_tokens = ?, output_tokens = ?,
+           cache_write_tokens = ?, cache_read_tokens = ?, total_tokens = ?, cost_usd = ?, price_table_version = ?,
+           updated_at = ?
+         WHERE id = ?`,
+        finalStatus, completedAt, durationMs,
+        telemetryData?.inputTokens ?? null, telemetryData?.outputTokens ?? null,
+        telemetryData?.cacheWriteTokens ?? null, telemetryData?.cacheReadTokens ?? null,
+        telemetryData?.totalTokens ?? null, telemetryData?.costUsd ?? null,
+        telemetryData?.priceTableVersion ?? null, now, taskId
+      );
 
       // Persist telemetry to Cloudflare R2 for lakehouse ingestion
       const bucket = this.env.GANTRY_BUCKET || this.env.HYDRALAKE_BUCKET;
