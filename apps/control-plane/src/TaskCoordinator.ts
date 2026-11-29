@@ -4,6 +4,11 @@ import { TaskInputError } from "./github";
 import { resolveTaskInput, type TaskInput, type TaskStartBody } from "./taskInput";
 import { parseAllowlist } from "./repoPolicy";
 import type { Verification } from "./gantryConfig";
+import { createInstallationToken, type GitHubAppCredentials } from "./githubApp";
+import { branchName, noMentions, openDraftPullRequest } from "./pullRequest";
+import { validateRef } from "./repoPolicy";
+import type { WebhookStartBody } from "./webhook";
+import type { WorkspaceChanges } from "./workspaceChanges";
 
 export type { TaskStartBody };
 
@@ -28,8 +33,14 @@ export interface Env {
   GANTRY_EFFORT?: string;
   /** Defaults to https://api.github.com. */
   GITHUB_API_URL?: string;
-  /** Optional token for the GitHub API. Step 3 replaces it with a GitHub App installation token. */
+  /** Optional token for fetching issues in tasks started through /api. Webhook tasks use the App's tokens. */
   GITHUB_TOKEN?: string;
+  /** The GitHub App (ADR 0007): its ID, its private key (PEM), and its webhook secret. All three, or no webhook. */
+  GITHUB_APP_ID?: string;
+  GITHUB_APP_PRIVATE_KEY?: string;
+  GITHUB_WEBHOOK_SECRET?: string;
+  /** The issue label that starts a task. Defaults to ready-for-agent. */
+  GANTRY_TRIGGER_LABEL?: string;
   /** Anthropic API base URL. Defaults to Anthropic's; the tests point it at the mock Anthropic server. */
   ANTHROPIC_BASE_URL?: string;
 }
@@ -65,6 +76,16 @@ export interface TaskRecord {
   total_tokens: number | null;
   cost_usd: number | null;
   price_table_version: string | null;
+  /** What started the latest run: "api" (POST /api/tasks/:id/start) or "github_label" (the webhook). */
+  trigger: "api" | "github_label" | null;
+  /** The webhook delivery and App installation behind a "github_label" run. */
+  webhook_delivery_id: string | null;
+  installation_id: number | null;
+  /** The draft PR the run opened, or why it opened none. Only "github_label" runs open PRs. */
+  pr_url: string | null;
+  pr_number: number | null;
+  pr_branch: string | null;
+  pr_error: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -79,6 +100,19 @@ export interface StepRecord {
   tokens_used: number;
   created_at: string;
 }
+
+/** Where a webhook run's draft PR goes. */
+interface PullRequestPlan {
+  installationId: number;
+  owner: string;
+  repo: string;
+  /** The default branch: checked out by the sandbox, and the PR's base. */
+  base: string;
+}
+
+/** Installation permissions per use: fetching the issue reads only; opening the PR writes code and PRs. */
+const READ_ISSUE_PERMISSIONS = { issues: "read", metadata: "read" } as const;
+const OPEN_PR_PERMISSIONS = { contents: "write", pull_requests: "write", metadata: "read" } as const;
 
 export class TaskCoordinator extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -118,6 +152,13 @@ export class TaskCoordinator extends DurableObject<Env> {
         tokens_used INTEGER DEFAULT 0,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS webhook_deliveries (
+        delivery_id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        result TEXT NOT NULL,
+        received_at TEXT NOT NULL
+      );
     `);
 
     // Durable Objects created before these columns existed: add them in place.
@@ -144,6 +185,13 @@ export class TaskCoordinator extends DurableObject<Env> {
       ["total_tokens", "INTEGER"],
       ["cost_usd", "REAL"],
       ["price_table_version", "TEXT"],
+      ["trigger", "TEXT"],
+      ["webhook_delivery_id", "TEXT"],
+      ["installation_id", "INTEGER"],
+      ["pr_url", "TEXT"],
+      ["pr_number", "INTEGER"],
+      ["pr_branch", "TEXT"],
+      ["pr_error", "TEXT"],
     ];
     for (const [col, type] of added) {
       if (!cols.includes(col)) this.sql.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
@@ -161,6 +209,12 @@ export class TaskCoordinator extends DurableObject<Env> {
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // Internal: only src/webhook.ts calls it, after checking GitHub's signature. The router never
+    // forwards a caller's request here, so an /api caller can't ask for a PR or name an installation.
+    if (url.pathname === "/webhook-start" && request.method === "POST") {
+      return this.handleWebhookStart((await request.json()) as WebhookStartBody);
     }
 
     if ((url.pathname === "/start" || url.pathname.endsWith("/start")) && request.method === "POST") {
@@ -196,7 +250,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         }
         throw e;
       }
-      return this.handleStartTask(taskId, input);
+      return this.handleStartTask(taskId, input, { trigger: "api" });
     }
 
     if (url.pathname === "/status" || url.pathname.endsWith("/status")) {
@@ -232,35 +286,106 @@ export class TaskCoordinator extends DurableObject<Env> {
     return cursor.toArray() as unknown as StepRecord[];
   }
 
-  private async handleStartTask(taskId: string, input: TaskInput): Promise<Response> {
+  private appCredentials(): GitHubAppCredentials | null {
+    const { GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_API_URL } = this.env;
+    if (!GITHUB_APP_ID || !GITHUB_APP_PRIVATE_KEY) return null;
+    return { appId: GITHUB_APP_ID, privateKey: GITHUB_APP_PRIVATE_KEY, apiUrl: GITHUB_API_URL };
+  }
+
+  /**
+   * A labeled issue (src/webhook.ts). Idempotent: a delivery that was already handled, or one that
+   * arrives while this issue's task is running, starts nothing. A new label event after the run
+   * has finished starts a new run, which opens its own draft PR on its own branch.
+   */
+  private async handleWebhookStart(body: WebhookStartBody): Promise<Response> {
+    const { taskId, deliveryId } = body;
+    const seen = this.sql.exec(`SELECT result FROM webhook_deliveries WHERE delivery_id = ?`, deliveryId).toArray()[0];
+    if (seen) return Response.json({ ignored: `delivery already handled (${seen.result})`, taskId });
+
+    const record = (result: string) =>
+      this.sql.exec(
+        `INSERT OR IGNORE INTO webhook_deliveries (delivery_id, task_id, result, received_at) VALUES (?, ?, ?, ?)`,
+        deliveryId, taskId, result, new Date().toISOString()
+      );
+
+    if (this.running) {
+      record("ignored: already running");
+      return Response.json({ ignored: "this issue's task is already running", taskId });
+    }
+    const creds = this.appCredentials();
+    if (!creds) return Response.json({ error: "the GitHub App isn't configured on this Worker" }, { status: 503 });
+    this.running = true;
+
+    let input: TaskInput;
+    try {
+      validateRef(body.defaultBranch);
+      const token = await createInstallationToken(creds, body.installationId, body.repo, READ_ISSUE_PERMISSIONS);
+      input = await resolveTaskInput(
+        { repo: `${body.owner}/${body.repo}`, issue: body.issue, ref: body.defaultBranch },
+        { apiUrl: this.env.GITHUB_API_URL, token },
+        parseAllowlist(this.env.GANTRY_ALLOWED_REPOS)
+      );
+    } catch (e) {
+      this.running = false;
+      // Not recorded: GitHub's "Redeliver" button should retry a start that failed for a reason
+      // that has since been fixed (a missing permission, a rate limit).
+      const status = e instanceof TaskInputError ? e.status : typeof (e as any)?.status === "number" ? (e as any).status : 500;
+      return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: status >= 400 && status < 600 ? status : 502 });
+    }
+
+    record("started");
+    await this.handleStartTask(taskId, input, {
+      trigger: "github_label",
+      deliveryId,
+      installationId: body.installationId,
+      pr: { installationId: body.installationId, owner: body.owner, repo: body.repo, base: body.defaultBranch },
+    });
+    return Response.json({ started: true, taskId }, { status: 202 });
+  }
+
+  private async handleStartTask(
+    taskId: string,
+    input: TaskInput,
+    start: { trigger: "api" | "github_label"; deliveryId?: string; installationId?: number; pr?: PullRequestPlan }
+  ): Promise<Response> {
     const { prompt, repo, issue } = input;
     const now = new Date().toISOString();
     this.sql.exec(
-      `INSERT INTO tasks (id, status, prompt, repo_url, ref, issue_number, issue_url, issue_updated_at, issue_sha256, started_at, created_at, updated_at)
-       VALUES (?, 'RUNNING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO tasks (id, status, prompt, repo_url, ref, issue_number, issue_url, issue_updated_at, issue_sha256, started_at,
+         trigger, webhook_delivery_id, installation_id, created_at, updated_at)
+       VALUES (?, 'RUNNING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET status='RUNNING', prompt=excluded.prompt, repo_url=excluded.repo_url,
          ref=excluded.ref, issue_number=excluded.issue_number, issue_url=excluded.issue_url,
          issue_updated_at=excluded.issue_updated_at, issue_sha256=excluded.issue_sha256,
          commit_sha=NULL, started_at=excluded.started_at, completed_at=NULL, duration_ms=NULL,
          input_tokens=NULL, output_tokens=NULL, cache_write_tokens=NULL, cache_read_tokens=NULL,
-         total_tokens=NULL, cost_usd=NULL, price_table_version=NULL, updated_at=excluded.updated_at`,
+         total_tokens=NULL, cost_usd=NULL, price_table_version=NULL,
+         trigger=excluded.trigger, webhook_delivery_id=excluded.webhook_delivery_id, installation_id=excluded.installation_id,
+         pr_url=NULL, pr_number=NULL, pr_branch=NULL, pr_error=NULL, updated_at=excluded.updated_at`,
       taskId, prompt, repo?.url ?? null, repo?.ref ?? null, issue?.number ?? null, issue?.url ?? null,
-      issue?.updatedAt ?? null, issue?.sha256 ?? null, now, now, now
+      issue?.updatedAt ?? null, issue?.sha256 ?? null, now, start.trigger, start.deliveryId ?? null,
+      start.installationId ?? null, now, now
     );
 
-    this.broadcast({ type: "TASK_STARTED", taskId, prompt, repo, issue });
+    this.broadcast({ type: "TASK_STARTED", taskId, prompt, repo, issue, trigger: start.trigger });
 
     // Run execution loop in background
-    const sessionPromise = this.executeAgentSession(taskId, input, new Date(now));
+    const sessionPromise = this.executeAgentSession(taskId, input, new Date(now), start.pr);
     this.ctx.waitUntil(sessionPromise);
 
     return Response.json({ success: true, taskId });
   }
 
-  async executeAgentSession(taskId: string, input: TaskInput, startedAt: Date = new Date()): Promise<void> {
+  async executeAgentSession(
+    taskId: string,
+    input: TaskInput,
+    startedAt: Date = new Date(),
+    pr?: PullRequestPlan
+  ): Promise<void> {
     const { prompt, repo } = input;
     let finalStatus: "RESOLVED" | "FAILED" = "RESOLVED";
     let telemetryData: AgentTelemetry | null = null;
+    let changes: WorkspaceChanges | null = null;
 
     try {
       telemetryData = await runAgentLoop({
@@ -269,6 +394,10 @@ export class TaskCoordinator extends DurableObject<Env> {
         taskId,
         repo,
         startedAt,
+        collectChanges: pr !== undefined,
+        onChanges: (c) => {
+          changes = c;
+        },
         onSession: ({ commit }) => {
           this.sql.exec(`UPDATE tasks SET commit_sha = ?, updated_at = ? WHERE id = ?`, commit, new Date().toISOString(), taskId);
         },
@@ -309,6 +438,10 @@ export class TaskCoordinator extends DurableObject<Env> {
           this.broadcast({ type: "THOUGHT_STREAM", taskId, chunk: textChunk });
         }
       });
+      if (pr) {
+        const ok = await this.openPullRequest(taskId, input, startedAt, pr, telemetryData, changes);
+        if (!ok) finalStatus = "FAILED";
+      }
     } catch (err: any) {
       finalStatus = "FAILED";
       this.broadcast({ type: "TASK_ERROR", taskId, error: err.message });
@@ -348,6 +481,94 @@ export class TaskCoordinator extends DurableObject<Env> {
 
       this.broadcast({ type: "TASK_FINISHED", taskId, status: finalStatus });
       this.running = false;
+    }
+  }
+
+  /**
+   * Commits the run's changes to a new branch and opens a draft PR. Always a draft for now: the
+   * factory doesn't verify changes yet (red-green is rollout step 4), so a person reviews each one.
+   * Returns false, with the reason in pr_error, when it couldn't; no changes isn't a failure.
+   */
+  private async openPullRequest(
+    taskId: string,
+    input: TaskInput,
+    startedAt: Date,
+    pr: PullRequestPlan,
+    telemetry: AgentTelemetry,
+    changes: WorkspaceChanges | null
+  ): Promise<boolean> {
+    const setPr = (fields: { url?: string; number?: number; branch?: string; error?: string }) =>
+      this.sql.exec(
+        `UPDATE tasks SET pr_url = ?, pr_number = ?, pr_branch = ?, pr_error = ?, updated_at = ? WHERE id = ?`,
+        fields.url ?? null, fields.number ?? null, fields.branch ?? null, fields.error ?? null, new Date().toISOString(), taskId
+      );
+    const fail = (error: string) => {
+      setPr({ error });
+      this.broadcast({ type: "PR_FAILED", taskId, error });
+      return false;
+    };
+
+    if (!changes) return fail("the run didn't report its changes");
+    if (changes.problems.length > 0) {
+      return fail(`no PR opened: ${changes.problems.slice(0, 10).join("; ")}`);
+    }
+    if (changes.files.length === 0) {
+      setPr({ error: "no PR opened: the agent made no changes" });
+      return true;
+    }
+    if (!telemetry.commitSha || !/^[0-9a-f]{40}$/.test(telemetry.commitSha)) {
+      return fail("no PR opened: the sandbox didn't report the commit it checked out");
+    }
+    const creds = this.appCredentials();
+    if (!creds || !input.issue) return fail("no PR opened: the GitHub App isn't configured");
+
+    const issue = input.issue;
+    const branch = branchName(issue.number, startedAt);
+    const title = noMentions(`Resolve #${issue.number}: ${issue.title}`.slice(0, 200));
+    const cost = telemetry.costUsd === null ? "unknown" : `$${telemetry.costUsd.toFixed(2)}`;
+    const fileList = changes.files.slice(0, 50).map((f) => `- \`${f.path}\` (${f.status})`);
+    if (changes.files.length > 50) fileList.push(`- and ${changes.files.length - 50} more`);
+    const body = [
+      `Fixes #${issue.number}`,
+      "",
+      `Gantry wrote this change after the issue was labeled \`${this.env.GANTRY_TRIGGER_LABEL || "ready-for-agent"}\`.`,
+      "**It's a draft because nothing has verified it yet:** Gantry doesn't run red-green checks of its own yet, so review it as you would a stranger's PR.",
+      "",
+      "| | |",
+      "|---|---|",
+      `| Task | \`${taskId}\` |`,
+      `| Base commit | ${telemetry.commitSha} |`,
+      `| Model | \`${telemetry.model}\` (effort ${telemetry.effort}) |`,
+      `| Agent config | ${telemetry.agentConfigVersion} (\`${telemetry.agentConfigHash}\`) |`,
+      `| Verification | ${telemetry.verification} |`,
+      `| Cost | ${cost} |`,
+      "",
+      "Files changed:",
+      ...fileList,
+    ].join("\n");
+    // Paths come from the agent; a backtick in one could end its code span and let an @ ping someone.
+    const safeBody = noMentions(body);
+
+    try {
+      const token = await createInstallationToken(creds, pr.installationId, pr.repo, OPEN_PR_PERMISSIONS);
+      const opened = await openDraftPullRequest({
+        apiUrl: this.env.GITHUB_API_URL,
+        token,
+        owner: pr.owner,
+        repo: pr.repo,
+        base: pr.base,
+        baseCommit: telemetry.commitSha,
+        branch,
+        files: changes.files,
+        commitMessage: noMentions(`Resolve #${issue.number}: ${issue.title}`.slice(0, 72)) + `\n\nWritten by Gantry, task ${taskId}.`,
+        title,
+        body: safeBody,
+      });
+      setPr({ url: opened.url, number: opened.number, branch: opened.branch });
+      this.broadcast({ type: "PR_OPENED", taskId, url: opened.url, number: opened.number, branch: opened.branch });
+      return true;
+    } catch (e) {
+      return fail(`no PR opened: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

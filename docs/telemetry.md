@@ -27,7 +27,7 @@ The factory's only link to the lakehouse ([gantry-lakehouse](https://github.com/
 | `priceTableVersion` | string | `version` of `apps/control-plane/pricing.json` used for `costUsd`. To re-price old runs, check out that version of the table. |
 | `stepsCount` | number | Agent loop steps used |
 | `commitSha` | string \| null | Commit the sandbox checked out; null with no repo. With `patch`, it says exactly what the diff applies to. Optional: older records lack it. |
-| `patch` | string | Final diff from the sandbox (`git add --all --intent-to-add && git diff`), so files the agent created are included |
+| `patch` | string | Final diff from the sandbox (`git add --all --intent-to-add && git diff HEAD`), so files the agent created or deleted are included. Records written before ADR 0007 used `git diff` and left deleted files out. |
 | `verification` | `"unverified"` \| `"pending"` | See `GLOSSARY.md` |
 | `testCommand` | string \| null | `test:` from `.gantry.yml` |
 | `startedAt` | string | ISO-8601 UTC: when the task's `/start` was accepted. Added with the cost fields; older records lack it. |

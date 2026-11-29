@@ -10,6 +10,8 @@ export interface MockSession {
   files: Map<string, string>;
   /** Files present in the checkout, seeded from `repoFiles` for the session's repo_url. */
   repoFiles: Map<string, string>;
+  /** Checked-out files the agent removed with `rm <path>`. */
+  deleted: Set<string>;
   commands: string[];
   terminated: boolean;
   createdAt: number;
@@ -73,6 +75,7 @@ export class MockModalServer {
               ref: body.ref,
               files: new Map(),
               repoFiles: new Map(Object.entries(this.repoFiles.get(body.repo_url) ?? {})),
+              deleted: new Set(),
               commands: [],
               terminated: false,
               createdAt: Date.now(),
@@ -105,6 +108,25 @@ export class MockModalServer {
               exitCode = canned.exit_code;
               stdout = canned.stdout ?? "";
               stderr = canned.stderr ?? "";
+            } else if (command === "git rev-parse HEAD") {
+              stdout = `${MockModalServer.COMMIT}\n`;
+            } else if (/^rm [^\s;&|]+$/.test(command) && session) {
+              const path = command.slice(3);
+              session.files.delete(path);
+              if (session.repoFiles.has(path)) session.deleted.add(path);
+            } else if (command.includes("diff HEAD --raw") && session) {
+              // Like `git diff HEAD --raw` after `git add --all --intent-to-add`: one line per file.
+              const lines = [...session.files.keys()].map((path) =>
+                session.repoFiles.has(path)
+                  ? `:100644 100644 1111111 0000000 M\t${path}`
+                  : `:000000 100644 0000000 0000000 A\t${path}`
+              );
+              for (const path of session.deleted) lines.push(`:100644 000000 1111111 0000000 D\t${path}`);
+              stdout = lines.map((l) => l + "\n").join("");
+            } else if (command.includes("--numstat") && session) {
+              const lines = [...session.files.entries()].map(([path, content]) => `${content.split("\n").length}\t0\t${path}`);
+              for (const path of session.deleted) lines.push(`0\t1\t${path}`);
+              stdout = lines.map((l) => l + "\n").join("");
             } else if (command.includes("pytest")) {
               stdout = [
                 "============================= test session starts ==============================",

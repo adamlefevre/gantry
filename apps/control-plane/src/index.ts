@@ -1,4 +1,5 @@
 import { TaskCoordinator, type Env } from "./TaskCoordinator";
+import { handleGitHubWebhook } from "./webhook";
 
 export { TaskCoordinator };
 
@@ -30,6 +31,11 @@ function timingSafeEqual(a: string, b: string): boolean {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+
+    // The GitHub App's webhook. Not under /api: GitHub signs it instead of sending the bearer token.
+    if (url.pathname === "/webhooks/github") {
+      return handleGitHubWebhook(request, env);
+    }
 
     if (url.pathname.startsWith("/api/") && !isAuthorized(request, env)) {
       return Response.json(

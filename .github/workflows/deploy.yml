@@ -158,6 +158,9 @@ jobs:
           HAS_AGENT_SANDBOX_TOKEN: ${{ secrets.AGENT_SANDBOX_TOKEN != '' }}
           HAS_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
           HAS_GANTRY_API_TOKEN: ${{ secrets.GANTRY_API_TOKEN != '' }}
+          HAS_GANTRY_APP_ID: ${{ secrets.GANTRY_APP_ID != '' }}
+          HAS_GANTRY_APP_PRIVATE_KEY: ${{ secrets.GANTRY_APP_PRIVATE_KEY != '' }}
+          HAS_GANTRY_WEBHOOK_SECRET: ${{ secrets.GANTRY_WEBHOOK_SECRET != '' }}
         run: |
           missing=()
           for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AGENT_SANDBOX_TOKEN ANTHROPIC_API_KEY GANTRY_API_TOKEN; do
@@ -166,6 +169,16 @@ jobs:
           done
           if (( ${#missing[@]} )); then
             echo "::error::Add these secrets to the production environment first (Settings > Environments > production): ${missing[*]}"
+            exit 1
+          fi
+          # The GitHub App (docs/github-app.md) is optional, but it's all three secrets or none.
+          app=()
+          for name in GANTRY_APP_ID GANTRY_APP_PRIVATE_KEY GANTRY_WEBHOOK_SECRET; do
+            has="HAS_$name"
+            [[ "${!has}" == "true" ]] && app+=("$name")
+          done
+          if (( ${#app[@]} > 0 && ${#app[@]} < 3 )); then
+            echo "::error::The GitHub App needs all three of GANTRY_APP_ID, GANTRY_APP_PRIVATE_KEY and GANTRY_WEBHOOK_SECRET; only ${app[*]} is set."
             exit 1
           fi
           if [[ -z "$MODAL_SANDBOX_URL" ]]; then
@@ -221,10 +234,14 @@ jobs:
           # GitHub unauthenticated, which shares Cloudflare's IPs and often hits the rate limit (503).
           # GitHub reserves secret names that start with GITHUB_, hence the GANTRY_ prefix.
           GANTRY_GITHUB_TOKEN: ${{ secrets.GANTRY_GITHUB_TOKEN }}
+          # Optional: the GitHub App that turns a labeled issue into a draft PR (docs/github-app.md).
+          GANTRY_APP_ID: ${{ secrets.GANTRY_APP_ID }}
+          GANTRY_APP_PRIVATE_KEY: ${{ secrets.GANTRY_APP_PRIVATE_KEY }}
+          GANTRY_WEBHOOK_SECRET: ${{ secrets.GANTRY_WEBHOOK_SECRET }}
         run: |
           umask 077
           file="$RUNNER_TEMP/worker-secrets.json"
-          node -e 'const e = process.env; const s = {AGENT_SANDBOX_TOKEN: e.AGENT_SANDBOX_TOKEN, ANTHROPIC_API_KEY: e.ANTHROPIC_API_KEY, GANTRY_API_TOKEN: e.GANTRY_API_TOKEN}; if (e.GANTRY_GITHUB_TOKEN) s.GITHUB_TOKEN = e.GANTRY_GITHUB_TOKEN; console.log(JSON.stringify(s))' > "$file"
+          node -e 'const e = process.env; const s = {AGENT_SANDBOX_TOKEN: e.AGENT_SANDBOX_TOKEN, ANTHROPIC_API_KEY: e.ANTHROPIC_API_KEY, GANTRY_API_TOKEN: e.GANTRY_API_TOKEN}; if (e.GANTRY_GITHUB_TOKEN) s.GITHUB_TOKEN = e.GANTRY_GITHUB_TOKEN; if (e.GANTRY_APP_ID) Object.assign(s, {GITHUB_APP_ID: e.GANTRY_APP_ID, GITHUB_APP_PRIVATE_KEY: e.GANTRY_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: e.GANTRY_WEBHOOK_SECRET}); console.log(JSON.stringify(s))' > "$file"
           npx wrangler secret bulk "$file"
           rm -f "$file"
 
@@ -234,6 +251,17 @@ jobs:
           code="$(curl -s -o /dev/null -w '%{http_code}' --retry 5 --retry-all-errors --retry-delay 5 "${{ steps.deploy.outputs.url }}/api/tasks/ping/status")"
           echo "GET /api/tasks/ping/status without the token: $code (expect 401)"
           [[ "$code" == "401" ]]
+
+      - name: Check the webhook refuses unsigned deliveries
+        if: steps.deploy.outputs.url != ''
+        env:
+          HAS_APP: ${{ secrets.GANTRY_APP_ID != '' }}
+        run: |
+          # 401 with the App configured (bad signature); 503 without it (the route is off).
+          expect=503; [[ "$HAS_APP" == "true" ]] && expect=401
+          code="$(curl -s -o /dev/null -w '%{http_code}' --retry 5 --retry-all-errors --retry-delay 5 -X POST -H 'X-GitHub-Event: ping' -d '{}' "${{ steps.deploy.outputs.url }}/webhooks/github")"
+          echo "POST /webhooks/github with no signature: $code (expect $expect)"
+          [[ "$code" == "$expect" ]]
 
   first-live-run:
     name: First live run
