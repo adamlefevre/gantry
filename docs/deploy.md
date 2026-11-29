@@ -80,7 +80,7 @@ set -a; source .env; set +a
 
 The script starts the task, polls its status every 15 seconds for up to 30 minutes, then reads the task's telemetry from R2 and checks that the patch isn't empty. It ends with `First live run passed` or says what failed. While it runs, `wrangler tail` (from `apps/control-plane`) shows the Worker's logs, and the Modal dashboard shows the sandbox.
 
-Nothing is pushed to gantry-lakehouse: the result is a diff in R2. Opening a PR from it is rollout step 3 (the GitHub App).
+Nothing is pushed to gantry-lakehouse: the result is a diff in R2. To have a labeled issue come back as a draft PR instead, set up the GitHub App: `docs/github-app.md`.
 
 ## Deploying from GitHub
 
@@ -98,13 +98,14 @@ The Deploy workflow (`.github/workflows/deploy.yml`) does sections 3 and 4, and 
    | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | the Cloudflare token and account ID from step 2 |
    | `ANTHROPIC_API_KEY` | your Anthropic key |
    | `AGENT_SANDBOX_TOKEN`, `GANTRY_API_TOKEN` | the two tokens from step 4 |
+   | `GANTRY_APP_ID`, `GANTRY_APP_PRIVATE_KEY`, `GANTRY_WEBHOOK_SECRET` (optional) | the GitHub App that turns a labeled issue into a draft PR: `docs/github-app.md` |
    | `GANTRY_GITHUB_TOKEN` (optional, recommended) | a GitHub fine-grained token, read-only: **Settings > Developer settings > Fine-grained tokens**, repository access to gantry-lakehouse, permissions **Issues: Read** (Metadata: Read comes with it). The Worker uses it to fetch issues; without it GitHub often rate-limits Cloudflare's shared IPs |
 
    A secret set in another repo doesn't carry over, and GitHub never shows a saved value again, so use the values you kept, or make new ones.
 
 6. **(you)** **Actions > Deploy > Run workflow**, on `main`. Leave the target at `both`. To do the first live run in the same go, put a gantry-lakehouse issue number in the issue box.
 
-The run stores `AGENT_SANDBOX_TOKEN` as the Modal secret `agent-sandbox-secret` and sets the Worker's secrets (three, plus `GITHUB_TOKEN` when `GANTRY_GITHUB_TOKEN` is set), so GitHub is the one place to change them. It creates the R2 bucket if it's missing, deploys both services, and checks that each refuses calls without its token. Each secret reaches only the steps that use it, and the actions and the Modal CLI are pinned to exact versions (the CLI's are hash-checked, in `requirements.lock`), npm installs skip install scripts, and Dependabot opens a PR when a pinned action has a new release. Its summary page shows the two URLs. Keep `GANTRY_API_TOKEN` and the Worker URL to call Gantry yourself.
+The run stores `AGENT_SANDBOX_TOKEN` as the Modal secret `agent-sandbox-secret` and sets the Worker's secrets (three, plus `GITHUB_TOKEN` when `GANTRY_GITHUB_TOKEN` is set, and the App's three when they're set), so GitHub is the one place to change them. It creates the R2 bucket if it's missing, deploys both services, and checks that each refuses calls without its token. Each secret reaches only the steps that use it, and the actions and the Modal CLI are pinned to exact versions (the CLI's are hash-checked, in `requirements.lock`), npm installs skip install scripts, and Dependabot opens a PR when a pinned action has a new release. Its summary page shows the two URLs. Keep `GANTRY_API_TOKEN` and the Worker URL to call Gantry yourself.
 
 Optional variables (on the environment, or the repo's **Secrets and variables > Actions > Variables** tab): `GANTRY_MODEL` and `GANTRY_EFFORT` as in section 4, and `MODAL_SANDBOX_URL` and `GANTRY_URL` for runs that deploy only the Worker or can't read a URL from the deploy output.
 

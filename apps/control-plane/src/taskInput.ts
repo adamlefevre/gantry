@@ -25,7 +25,7 @@ export interface TaskInput {
   prompt: string;
   repo?: RepoTarget;
   /** The issue as it was read: `updatedAt` from GitHub, and a SHA-256 of its title and full body. */
-  issue?: { number: number; url: string; updatedAt: string | null; sha256: string };
+  issue?: { number: number; title: string; url: string; updatedAt: string | null; sha256: string };
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -61,6 +61,7 @@ export async function resolveTaskInput(
       repo: { url: issue.repoUrl, ref },
       issue: {
         number: issue.number,
+        title: issue.title,
         url: issue.url,
         updatedAt: issue.updatedAt,
         sha256: await sha256Hex(`${issue.title}\n\n${issue.body}`),

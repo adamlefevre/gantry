@@ -6,7 +6,8 @@ Gantry is an open-source agentic software factory: label an issue in any GitHub 
 2. **Execution sandbox:** a Modal FastAPI service that creates an isolated sandbox per task, with the target repo checked out. It is a dumb execution layer.
 3. **Verification:** the factory, not the agent, decides whether a change works (red-green, driven by the target repo's `.gantry.yml`). See `docs/adr/0001-software-factory-for-any-repo.md`.
 4. **Telemetry:** every task writes a telemetry record to R2. The lakehouse that stores and compacts it lives in a separate repo, [gantry-lakehouse](https://github.com/adamlefevre/gantry-lakehouse), which is also the factory's first target repo. The record and path layout are a versioned contract: `docs/telemetry.md`. See `docs/adr/0003-lakehouse-in-its-own-repo.md`.
-5. **CI/CD:** GitHub Actions runs the type-check and the offline control-plane tests.
+5. **GitHub App:** labeling an issue `ready-for-agent` starts a task, and the Worker commits the result and opens a draft PR. The sandbox never holds a GitHub token. See `docs/adr/0007-github-app-label-to-draft-pr.md` and `docs/github-app.md`.
+6. **CI/CD:** GitHub Actions runs the type-check and the offline control-plane tests.
 
 ## Repository Layout
 ```text
@@ -15,7 +16,10 @@ gantry/
 │   └── control-plane/             # TypeScript: Cloudflare Worker + Durable Object
 │       ├── wrangler.jsonc
 │       ├── src/
-│       │   ├── index.ts           # Worker router: /api/tasks/:id/{start,status,steps,ws}
+│       │   ├── index.ts           # Worker router: /api/tasks/:id/{start,status,steps,ws}, /webhooks/github
+│       │   ├── webhook.ts         # GitHub App webhook: a labeled issue starts a task (ADR 0007)
+│       │   ├── githubApp.ts       # App JWT and narrow installation tokens
+│       │   ├── pullRequest.ts     # Commits the agent's changes and opens a draft PR
 │       │   ├── TaskCoordinator.ts # Durable Object: task state (SQLite), WebSockets, telemetry
 │       │   ├── agentConfig.ts     # Loads and validates agent-config.json (ADR 0006)
 │       │   └── agent.ts           # Agent loop (Anthropic SDK) calling the sandbox API

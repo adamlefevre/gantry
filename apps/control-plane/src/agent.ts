@@ -19,6 +19,7 @@ import {
 import { UsageMeter } from "./pricing";
 import { prepareEditArguments } from "./tools/editMatching";
 import { DEFAULT_READ_LIMIT, FileTools, MAX_LINE_LENGTH } from "./tools/fileTools";
+import { collectWorkspaceChanges, type WorkspaceChanges } from "./workspaceChanges";
 
 /** The checked-in default model and effort; agent-config.json is the source, these are for reference. */
 export const DEFAULT_MODEL = rawAgentConfig.model;
@@ -33,9 +34,11 @@ const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 /**
  * The patch the agent sees from getDiff and the factory keeps at the end. A plain `git diff`
  * leaves out files the agent created (they're untracked), so new tests and modules would be
- * missing from the patch. `git add --intent-to-add` makes them show up as new files.
+ * missing from the patch. `git add --intent-to-add` makes them show up as new files. `--all`
+ * also stages deletions, so the diff is against HEAD, not the index: otherwise a deleted file
+ * would be missing from the patch.
  */
-export const DIFF_COMMAND = "git add --all --intent-to-add && git diff";
+export const DIFF_COMMAND = "git add --all --intent-to-add && git diff HEAD";
 
 /** Model turns per task in the checked-in config. */
 export const MAX_AGENT_STEPS = rawAgentConfig.budgets.maxTurns;
@@ -118,6 +121,12 @@ export interface AgentLoopOptions {
   onConfig?: (config: GantryConfig, verification: Verification) => void;
   /** When the task started; defaults to when the loop is called. Recorded with the duration. */
   startedAt?: Date;
+  /**
+   * Read each changed file out of the sandbox before it's terminated, for a PR (src/pullRequest.ts).
+   * The result goes to `onChanges`, not into telemetry.
+   */
+  collectChanges?: boolean;
+  onChanges?: (changes: WorkspaceChanges) => void;
 }
 
 /** A tool the model can call: its definition, the schema its input must pass, and its body. */
@@ -461,6 +470,18 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
 
     // Capture final patch
     const patchRes = (await callSandbox("/exec", { command: DIFF_COMMAND })) as { stdout: string };
+    if (options.collectChanges) {
+      let changes: WorkspaceChanges;
+      try {
+        changes = await collectWorkspaceChanges(
+          { exec: (command) => callSandbox("/exec", { command }) as Promise<ExecResult>, readFile: readSandboxFile },
+          commitSha
+        );
+      } catch (e) {
+        changes = { files: [], problems: [`couldn't read the changes from the sandbox: ${e instanceof Error ? e.message : String(e)}`] };
+      }
+      options.onChanges?.(changes);
+    }
     const completedAt = new Date();
 
     return {
