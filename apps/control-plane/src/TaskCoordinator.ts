@@ -86,6 +86,8 @@ export interface TaskRecord {
   pr_number: number | null;
   pr_branch: string | null;
   pr_error: string | null;
+  /** Why the latest run failed, when it stopped on an error (the sandbox, the model call, setup). Null otherwise. */
+  error: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -113,6 +115,8 @@ interface PullRequestPlan {
 /** Installation permissions per use: fetching the issue reads only; opening the PR writes code and PRs. */
 const READ_ISSUE_PERMISSIONS = { issues: "read", metadata: "read" } as const;
 const OPEN_PR_PERMISSIONS = { contents: "write", pull_requests: "write", metadata: "read" } as const;
+/** A failed run's error is kept on its row up to this length (setup errors carry stderr). */
+const MAX_ERROR_CHARS = 4000;
 
 export class TaskCoordinator extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -192,6 +196,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       ["pr_number", "INTEGER"],
       ["pr_branch", "TEXT"],
       ["pr_error", "TEXT"],
+      ["error", "TEXT"],
     ];
     for (const [col, type] of added) {
       if (!cols.includes(col)) this.sql.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
@@ -361,7 +366,7 @@ export class TaskCoordinator extends DurableObject<Env> {
          input_tokens=NULL, output_tokens=NULL, cache_write_tokens=NULL, cache_read_tokens=NULL,
          total_tokens=NULL, cost_usd=NULL, price_table_version=NULL,
          trigger=excluded.trigger, webhook_delivery_id=excluded.webhook_delivery_id, installation_id=excluded.installation_id,
-         pr_url=NULL, pr_number=NULL, pr_branch=NULL, pr_error=NULL, updated_at=excluded.updated_at`,
+         pr_url=NULL, pr_number=NULL, pr_branch=NULL, pr_error=NULL, error=NULL, updated_at=excluded.updated_at`,
       taskId, prompt, repo?.url ?? null, repo?.ref ?? null, issue?.number ?? null, issue?.url ?? null,
       issue?.updatedAt ?? null, issue?.sha256 ?? null, now, start.trigger, start.deliveryId ?? null,
       start.installationId ?? null, now, now
@@ -384,6 +389,7 @@ export class TaskCoordinator extends DurableObject<Env> {
   ): Promise<void> {
     const { prompt, repo } = input;
     let finalStatus: "RESOLVED" | "FAILED" = "RESOLVED";
+    let runError: string | null = null;
     let telemetryData: AgentTelemetry | null = null;
     let changes: WorkspaceChanges | null = null;
 
@@ -444,7 +450,11 @@ export class TaskCoordinator extends DurableObject<Env> {
       }
     } catch (err: any) {
       finalStatus = "FAILED";
-      this.broadcast({ type: "TASK_ERROR", taskId, error: err.message });
+      const message = err instanceof Error ? err.message : String(err);
+      // Kept on the row, so /status says why the run stopped after the live stream is gone.
+      runError = message.length > MAX_ERROR_CHARS ? `${message.slice(0, MAX_ERROR_CHARS)}…` : message;
+      console.error(`Task ${taskId} failed:`, message);
+      this.broadcast({ type: "TASK_ERROR", taskId, error: message });
     } finally {
       const now = new Date().toISOString();
       // A failed run has no telemetry, but its finish time and length still go on the row.
@@ -453,13 +463,13 @@ export class TaskCoordinator extends DurableObject<Env> {
       this.sql.exec(
         `UPDATE tasks SET status = ?, completed_at = ?, duration_ms = ?, input_tokens = ?, output_tokens = ?,
            cache_write_tokens = ?, cache_read_tokens = ?, total_tokens = ?, cost_usd = ?, price_table_version = ?,
-           updated_at = ?
+           error = ?, updated_at = ?
          WHERE id = ?`,
         finalStatus, completedAt, durationMs,
         telemetryData?.inputTokens ?? null, telemetryData?.outputTokens ?? null,
         telemetryData?.cacheWriteTokens ?? null, telemetryData?.cacheReadTokens ?? null,
         telemetryData?.totalTokens ?? null, telemetryData?.costUsd ?? null,
-        telemetryData?.priceTableVersion ?? null, now, taskId
+        telemetryData?.priceTableVersion ?? null, runError, now, taskId
       );
 
       // Persist telemetry to Cloudflare R2 for lakehouse ingestion
