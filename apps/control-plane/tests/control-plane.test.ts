@@ -486,6 +486,7 @@ describe(".gantry.yml", () => {
     await startTask(taskId, { prompt: "fix it", repoUrl });
     const task = await waitForTask(taskId);
     expect(task.status).toBe("FAILED");
+    expect(task.error).toMatch(/^Setup command failed \(exit 2\): make deps\n.*No rule to make target/s);
     const session = sessionFor(taskId)!;
     expect(session.commands).not.toContain("never-runs");
     expect(session.terminated).toBe(true);
@@ -671,6 +672,7 @@ describe("Agent loop tools (mock Anthropic)", () => {
     await startTask(taskId, { prompt: `${marker} anything`, repoUrl });
     const task = await waitForTask(taskId);
     expect(task.status).toBe("FAILED");
+    expect(task.error).toMatch(/The model declined to continue/);
     expect(sessionFor(taskId)!.terminated).toBe(true);
   });
 
@@ -682,7 +684,21 @@ describe("Agent loop tools (mock Anthropic)", () => {
     await startTask(taskId, { prompt: `${marker} anything`, repoUrl });
     const task = await waitForTask(taskId);
     expect(task.status).toBe("FAILED");
+    expect(task.error).toMatch(/400/);
     expect(sessionFor(taskId)!.terminated).toBe(true);
+  });
+
+  it("clears the last run's error when the task runs again and succeeds", async () => {
+    const marker = "[loop-error-then-ok]";
+    anthropicServer.script(marker, [{ status: 400 }]);
+    const taskId = "loop-error-then-ok";
+    await startTask(taskId, { prompt: `${marker} anything`, repoUrl });
+    expect((await waitForTask(taskId)).error).toBeTruthy();
+
+    // No script matches this prompt, so the mock model answers "Done." on its first turn.
+    await startTask(taskId, { prompt: "try again", repoUrl });
+    const task = await waitForTask(taskId);
+    expect(task).toMatchObject({ status: "RESOLVED", error: null });
   });
 });
 

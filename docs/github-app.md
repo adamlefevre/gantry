@@ -79,7 +79,7 @@ To follow the task, or see why there's no PR, read its row (the task ID is `gh-a
 curl -s -H "Authorization: Bearer $GANTRY_API_TOKEN" "$GANTRY_URL/api/tasks/gh-adamlefevre-gantry-lakehouse-<n>/status"
 ```
 
-`pr_url` is the PR, and `pr_error` says why there isn't one.
+`pr_url` is the PR, and `pr_error` says why there isn't one. When the run itself stopped on an error (setup, the sandbox or the model call), `error` says what it was, and `pr_error` stays empty.
 
 ## How it behaves
 
@@ -87,6 +87,7 @@ curl -s -H "Authorization: Bearer $GANTRY_API_TOKEN" "$GANTRY_URL/api/tasks/gh-a
 - **To try again,** remove the label and add it back. Each run gets its own branch and PR; Gantry never moves a branch that already exists. Close the old PR yourself.
 - **The same delivery twice** (GitHub's Redeliver button) starts nothing new, and neither does a label event that arrives while the issue's task is running. A delivery whose start failed (say, the App wasn't installed yet) does run when you redeliver it.
 - **No PR, task FAILED:** `pr_error` lists what Gantry wouldn't commit. It refuses symlinks, binary files, files over 1 MiB, non-UTF-8 text, workflow files and anything in `.git/`, rather than leave part of the change out.
+- **No PR, task FAILED, `pr_error` empty:** the run stopped before it got to the PR. `error` says why.
 - **No PR, task RESOLVED:** the agent made no changes.
 - **Anyone who can label issues on the repo can start a run,** and each run costs Claude tokens and sandbox time (see "Costs" in `docs/deploy.md`). On a public repo, labeling takes triage access or more.
 - **The PR's code runs in gantry-lakehouse's CI,** since the branch is in that repo. Keep secrets out of its `pull_request` workflows; today its live R2 job runs only outside them, in the `r2-live` environment, which is right.
