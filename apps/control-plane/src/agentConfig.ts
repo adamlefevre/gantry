@@ -43,7 +43,12 @@ export const agentConfigSchema = z
         setupTimeoutSeconds: positiveInt,
         testTimeoutSeconds: positiveInt,
         /** Command output kept in step records and returned to the model (the tail, where errors are). */
-        maxCommandOutputChars: positiveInt
+        maxCommandOutputChars: positiveInt,
+        /**
+         * Lines a readFile call returns when the model doesn't ask for a range. Every line read is written
+         * to the prompt cache and re-read on each later turn, so whole-file reads of long files are capped.
+         */
+        readLimitLines: positiveInt
       })
       .strict(),
     /** Joined with newlines in this order. `withRepo` only when a repo is cloned; one of the test sections. */
