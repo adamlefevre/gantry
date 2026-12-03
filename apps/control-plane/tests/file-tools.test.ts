@@ -223,6 +223,30 @@ describe("readFile paging", () => {
     expect(out.nextOffset).toBeGreaterThan(1);
   });
 
+  it("stops a read with no range at the read limit and says how to get the rest", async () => {
+    const files: SandboxFiles = {
+      async read() {
+        return { content: Array.from({ length: 1000 }, (_, i) => `line ${i + 1}`).join("\n"), truncated: false };
+      },
+      async write() {},
+    };
+    const tools = new FileTools(files, { readLimit: 400 });
+    const whole = await tools.readFile({ path: "long.py" });
+    expect(whole.content.split("\n")).toHaveLength(400);
+    expect(whole).toMatchObject({ totalLines: 1000, truncated: true, nextOffset: 401 });
+    expect(whole.note).toContain("Showing lines 1-400 of 1000");
+    expect(whole.note).toContain("grep -n");
+
+    // A read that asks for a range gets what it asked for, with no note.
+    const ranged = await tools.readFile({ path: "long.py", offset: 500, limit: 50 });
+    expect(ranged.content.split("\n")).toHaveLength(50);
+    expect(ranged.note).toBeUndefined();
+    // So does a short file read whole.
+    const short = await new FileTools(files, { readLimit: 2000 }).readFile({ path: "long.py" });
+    expect(short.truncated).toBe(false);
+    expect(short.note).toBeUndefined();
+  });
+
   it("rejects an offset past the end, and a missing file", async () => {
     const { tools } = fakeFiles({ "a.txt": fiveLines });
     await expect(tools.readFile({ path: "a.txt", offset: 9 })).rejects.toThrow("past the end of the file (5 lines)");

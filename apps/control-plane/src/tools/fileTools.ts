@@ -28,6 +28,8 @@ export interface ReadFileResult {
   truncated: boolean;
   /** Set when truncated: the offset to read the rest from. */
   nextOffset?: number;
+  /** Set when the default line limit cut a read that asked for no range: how to read the rest. */
+  note?: string;
 }
 
 export interface WriteFileResult {
@@ -83,12 +85,20 @@ export class FileTools {
   private stamps = new Map<string, string>();
   private queues = new Map<string, Promise<void>>();
 
-  constructor(private readonly files: SandboxFiles) {}
+  private readonly readLimit: number;
+
+  /** `readLimit`: lines a read returns when it asks for no range (agent-config.json `budgets.readLimitLines`). */
+  constructor(
+    private readonly files: SandboxFiles,
+    options: { readLimit?: number } = {}
+  ) {
+    this.readLimit = options.readLimit ?? DEFAULT_READ_LIMIT;
+  }
 
   async readFile(input: { path: string; offset?: number; limit?: number }): Promise<ReadFileResult> {
     const path = normalizePath(input.path);
     const offset = input.offset ?? 1;
-    const limit = input.limit ?? DEFAULT_READ_LIMIT;
+    const limit = input.limit ?? this.readLimit;
     if (!Number.isInteger(offset) || offset < 1) throw new Error(`offset must be >= 1. Received: ${offset}.`);
     if (!Number.isInteger(limit) || limit < 1) throw new Error(`limit must be >= 1. Received: ${limit}.`);
 
@@ -126,6 +136,13 @@ export class FileTools {
     const truncated = last < totalLines;
     const result: ReadFileResult = { path, content: out.join("\n"), totalLines, truncated };
     if (truncated) result.nextOffset = last + 1;
+    // Like a read-size hook: a whole-file read of a long file stops at the cap and says how to get
+    // the part that matters, so the rest of the file isn't paid for on every later turn.
+    if (truncated && input.limit === undefined) {
+      result.note =
+        `Showing lines ${offset}-${last} of ${totalLines}. Find the part you need (for example runCommand with grep -n) ` +
+        `and read that range with offset and limit, or read on from nextOffset.`;
+    }
     if (file.truncated) {
       result.content += "\n[The file is larger than the sandbox's read limit; later lines are not available. Use runCommand to inspect the rest.]";
     }

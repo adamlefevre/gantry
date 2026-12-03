@@ -509,7 +509,10 @@ describe("Agent loop tools (mock Anthropic)", () => {
   const COUNT_PY = "def count(xs):\n    return len(xs) + 1\n";
 
   beforeAll(() => {
-    modalServer.repoFiles.set(repoUrl, { "src/count.py": COUNT_PY });
+    modalServer.repoFiles.set(repoUrl, {
+      "src/count.py": COUNT_PY,
+      "src/long.py": Array.from({ length: 1200 }, (_, i) => `x${i + 1} = ${i + 1}`).join("\n") + "\n",
+    });
   });
 
   async function stepsOf(taskId: string): Promise<any[]> {
@@ -549,6 +552,26 @@ describe("Agent loop tools (mock Anthropic)", () => {
     expect(results[2].result.patch).toContain("+    return len(xs)");
 
     expect((await stepsOf(taskId)).map((s) => s.tool_name)).toEqual(["readFile", "editFile", "getDiff"]);
+  });
+
+  it("stops a whole-file read of a long file at the configured read limit", async () => {
+    const cap = agentConfigFile.budgets.readLimitLines;
+    const marker = "[loop-read-cap]";
+    anthropicServer.script(marker, [
+      { toolCalls: [{ name: "readFile", args: { path: "src/long.py" } }] },
+      { text: "Read it." },
+    ]);
+    const taskId = "loop-read-cap";
+    await startTask(taskId, { prompt: `${marker} look`, repoUrl });
+    expect((await waitForTask(taskId)).status).toBe("RESOLVED");
+
+    const requests = anthropicServer.requestsFor(marker);
+    const readTool = requests[0].body.tools!.find((t) => t.name === "readFile") as { name: string; description?: string };
+    expect(readTool.description).toContain(`Returns up to ${cap} lines`);
+    const [result] = toolResultsIn(requests.at(-1)!);
+    expect(result.result.content.split("\n")).toHaveLength(cap);
+    expect(result.result).toMatchObject({ totalLines: 1200, truncated: true, nextOffset: cap + 1 });
+    expect(result.result.note).toContain(`Showing lines 1-${cap} of 1200`);
   });
 
   it("writes a new file without reading it first", async () => {

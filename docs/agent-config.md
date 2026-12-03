@@ -21,6 +21,7 @@
 | `budgets.maxOutputTokensPerTurn` | `max_tokens` on each model call. Keep it at 16,000 or below unless the loop moves to streaming. |
 | `budgets.setupTimeoutSeconds`, `budgets.testTimeoutSeconds` | Limits on each `.gantry.yml` setup command and each `runTests` call. |
 | `budgets.maxCommandOutputChars` | How much of a command's output (the tail) is kept and shown to the model: setup commands, `runTests` and `runCommand`. |
+| `budgets.readLimitLines` | How many lines `readFile` returns when the model asks for no range (`{readLimit}` in tool descriptions). A read cut at this limit says how to get the rest. |
 | `systemPrompt.*` | Sections joined in order: `intro`, `withRepo` (only with a cloned repo), `task`, then `withTests` or `withoutTests`, then `closing`. |
 | `tools.<name>` | Offer this tool, with this description. Leave a tool out to stop offering it. |
 

@@ -50,6 +50,9 @@ describe("agent-config.json", () => {
     const badBudget = clone();
     badBudget.budgets.maxTurns = 0;
     expect(() => parseAgentConfig(badBudget)).toThrow(/budgets.maxTurns/);
+    const badReadLimit = clone();
+    badReadLimit.budgets.readLimitLines = 0;
+    expect(() => parseAgentConfig(badReadLimit)).toThrow(/budgets.readLimitLines/);
   });
 
   it("fills only the placeholders it is given", () => {
