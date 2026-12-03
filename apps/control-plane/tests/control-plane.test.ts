@@ -641,7 +641,7 @@ describe("Agent loop tools (mock Anthropic)", () => {
     expect(JSON.stringify(plain.body.tools)).not.toContain("runTests");
   });
 
-  it("calls Claude with adaptive thinking, high effort, prompt caching and refusal fallbacks", async () => {
+  it("calls Claude with adaptive thinking, medium effort, prompt caching and refusal fallbacks", async () => {
     const marker = "[loop-request-shape]";
     anthropicServer.script(marker, [{ toolCalls: [{ name: "getDiff", args: {} }] }, { text: "Done." }]);
     const taskId = "loop-request-shape";
@@ -654,7 +654,7 @@ describe("Agent loop tools (mock Anthropic)", () => {
     expect(first.body).toMatchObject({
       max_tokens: 16000,
       thinking: { type: "adaptive" },
-      output_config: { effort: "high" },
+      output_config: { effort: "medium" },
       cache_control: { type: "ephemeral" },
       fallbacks: "default",
     });
@@ -763,7 +763,7 @@ describe("Telemetry in R2", () => {
     const record = await telemetryFor(taskId);
     expect(record.agentConfigVersion).toBe(agentConfigFile.version);
     expect(record.agentConfigHash).toMatch(/^[0-9a-f]{16}$/);
-    expect(record.effort).toBe("high");
+    expect(record.effort).toBe("medium");
     expect(task.agent_config_version).toBe(agentConfigFile.version);
     expect(task.agent_config_hash).toBe(record.agentConfigHash);
 
