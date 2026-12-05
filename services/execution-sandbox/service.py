@@ -26,6 +26,33 @@ sandbox_image = (
 # The target repo is checked out here, and every command runs from here.
 WORKDIR = "/workspace"
 
+# Outbound network (threat model T4 / B5). The clone and .gantry.yml setup may reach GitHub and
+# the package registries over HTTPS, and nothing else. Before the agent loop starts, the control
+# plane calls /session/lock-network and the sandbox loses all outbound access, so code the agent
+# writes or runs can't send the repo or anything else out.
+SETUP_DOMAINS = [
+    "github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "registry.npmjs.org",
+]
+
+
+def setup_policy() -> modal.OutboundPolicy:
+    # A TLS route matches tcp/443 by SNI. DNS is filtered to these domains too.
+    return modal.OutboundPolicy(
+        routes=[
+            modal.OutboundRoute.tls(domains=SETUP_DOMAINS),
+            modal.OutboundRoute.any().block(),
+        ]
+    )
+
+
+def locked_policy() -> modal.OutboundPolicy:
+    return modal.OutboundPolicy(routes=[modal.OutboundRoute.any().block()])
+
 # Only public GitHub repos for now. Private repos get a read-only GitHub App token later (ADR 0001).
 # The control plane checks the repo against GANTRY_ALLOWED_REPOS; this is the second fence.
 REPO_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+?(\.git)?/?$")
@@ -123,7 +150,13 @@ def create_session(req: CreateSessionRequest | None = None, authorization: str =
         raise HTTPException(status_code=422, detail="invalid ref")
 
     # No app=: inside the deployed endpoint, Modal attaches the sandbox to this app's container.
-    sb = modal.Sandbox.create(image=sandbox_image, timeout=SANDBOX_TIMEOUT_SECONDS)
+    # Not block_network=True: Modal can't loosen or tighten a sandbox created that way, and
+    # /session/lock-network needs to replace this policy later.
+    sb = modal.Sandbox.create(
+        image=sandbox_image,
+        timeout=SANDBOX_TIMEOUT_SECONDS,
+        outbound_policy=setup_policy(),
+    )
     try:
         run(sb, "mkdir", "-p", WORKDIR, workdir=None)
         commit = checkout(sb, req.repo_url, req.ref) if req.repo_url else None
@@ -183,6 +216,20 @@ def read_file(req: FileReadRequest, authorization: str = Header(None)):
     # Bytes that aren't UTF-8 become U+FFFD, which the control plane's editFile refuses to rewrite.
     content = out[:MAX_READ_BYTES].decode("utf-8", errors="replace")
     return {"status": "ok", "path": req.path, "content": content, "truncated": truncated}
+
+
+@web_app.post("/session/lock-network")
+def lock_network(req: SandboxRef, authorization: str = Header(None)):
+    """Block all outbound traffic for the rest of the sandbox's life. Modal also cuts any
+    established connection the new policy doesn't allow."""
+    verify_auth(authorization)
+    sb = get_sandbox(req.sandbox_id)
+    try:
+        sb.set_outbound_policy(locked_policy())
+    except Exception as e:
+        # Fail closed: the control plane stops the run rather than let the agent work online.
+        raise HTTPException(status_code=502, detail=f"Could not lock the sandbox network: {e}")
+    return {"status": "locked"}
 
 
 @web_app.post("/session/terminate")
