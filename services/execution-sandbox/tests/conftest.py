@@ -52,6 +52,9 @@ class FakeSandbox:
         self.calls = []
         self.processes = []
         self.terminated = False
+        self.outbound_policy = kwargs.get("outbound_policy")
+        self.policy_updates = []
+        self.fail_policy_update = None
 
     @classmethod
     def create(cls, *args, **kwargs):
@@ -82,6 +85,38 @@ class FakeSandbox:
 
     def terminate(self):
         self.terminated = True
+
+    def set_outbound_policy(self, policy):
+        if self.fail_policy_update:
+            raise self.fail_policy_update
+        self.policy_updates.append(policy)
+        self.outbound_policy = policy
+
+
+class FakeOutboundRoute:
+    """Records a route as (kind, domains, blocked), enough to check what a policy allows."""
+
+    def __init__(self, kind, domains=(), blocked=False):
+        self.kind = kind
+        self.domains = tuple(domains)
+        self.blocked = blocked
+
+    @classmethod
+    def tls(cls, *, domains):
+        return cls("tls", domains)
+
+    @classmethod
+    def any(cls):
+        return cls("any")
+
+    def block(self):
+        return FakeOutboundRoute(self.kind, self.domains, blocked=True)
+
+
+class FakeOutboundPolicy:
+    def __init__(self, *, allow_tls_decryption=False, routes):
+        self.allow_tls_decryption = allow_tls_decryption
+        self.routes = list(routes)
 
 
 class FakeImage:
@@ -118,6 +153,8 @@ fake_modal = types.ModuleType("modal")
 fake_modal.App = FakeApp
 fake_modal.Image = FakeImage
 fake_modal.Sandbox = FakeSandbox
+fake_modal.OutboundPolicy = FakeOutboundPolicy
+fake_modal.OutboundRoute = FakeOutboundRoute
 fake_modal.Secret = types.SimpleNamespace(from_name=lambda name: ("secret", name))
 fake_modal.asgi_app = _passthrough
 fake_modal.concurrent = _passthrough
