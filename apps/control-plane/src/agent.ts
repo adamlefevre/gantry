@@ -18,7 +18,7 @@ import {
 } from "./agentConfig";
 import { UsageMeter } from "./pricing";
 import { prepareEditArguments } from "./tools/editMatching";
-import { DEFAULT_READ_LIMIT, FileTools, MAX_LINE_LENGTH } from "./tools/fileTools";
+import { FileTools, MAX_LINE_LENGTH } from "./tools/fileTools";
 import { collectWorkspaceChanges, type WorkspaceChanges } from "./workspaceChanges";
 
 /** The checked-in default model and effort; agent-config.json is the source, these are for reference. */
@@ -207,12 +207,15 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
   };
   const readOptionalFile = async (path: string) => (await readSandboxFile(path))?.content ?? null;
 
-  const fileTools = new FileTools({
-    read: readSandboxFile,
-    write: async (path, content) => {
-      await callSandbox("/file/write", { path, content });
-    }
-  });
+  const fileTools = new FileTools(
+    {
+      read: readSandboxFile,
+      write: async (path, content) => {
+        await callSandbox("/file/write", { path, content });
+      }
+    },
+    { readLimit: budgets.readLimitLines }
+  );
 
   /**
    * Runs a tool body, records the step, and hands errors back to the model as `{error}`, so a
@@ -289,7 +292,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
             properties: {
               path: { type: "string", description: "File path relative to the repo root" },
               offset: { type: "integer", description: "1-based line number to start from. Defaults to 1." },
-              limit: { type: "integer", description: `Maximum number of lines to return. Defaults to ${DEFAULT_READ_LIMIT}.` }
+              limit: { type: "integer", description: `Maximum number of lines to return. Defaults to ${budgets.readLimitLines}.` }
             },
             required: ["path"]
           }
@@ -393,7 +396,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
     }
     // The config picks which tools are offered and words what the model sees about each.
     const descriptionValues = {
-      readLimit: DEFAULT_READ_LIMIT,
+      readLimit: budgets.readLimitLines,
       maxLineLength: MAX_LINE_LENGTH,
       testCommand: config.test ?? ""
     };
