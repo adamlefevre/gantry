@@ -453,6 +453,8 @@ describe(".gantry.yml", () => {
     expect(task).toMatchObject({ verification: "pending", test_command: "npm test" });
     const commands = sessionFor(taskId)!.commands;
     expect(commands.slice(0, 2)).toEqual(["npm ci", "npm run build"]);
+    // Setup ran online; the network was locked right after it, before any agent command.
+    expect(sessionFor(taskId)!.networkLockedAfterCommands).toBe(2);
 
     const stepsRes = await mf.dispatchFetch(`http://localhost/api/tasks/${taskId}/steps`);
     const { steps } = (await stepsRes.json()) as { steps: any[] };
@@ -490,6 +492,32 @@ describe(".gantry.yml", () => {
     const session = sessionFor(taskId)!;
     expect(session.commands).not.toContain("never-runs");
     expect(session.terminated).toBe(true);
+  });
+
+  it("locks the sandbox network before the agent runs, even with no setup", async () => {
+    const taskId = "config-task-lock-no-setup";
+    await startTask(taskId, { prompt: "fix it", repoUrl: "https://github.com/example/no-config-lock" });
+    await waitForTask(taskId);
+    expect(sessionFor(taskId)!.networkLockedAfterCommands).toBe(0);
+  });
+
+  it("fails the task, and runs no agent command, when the network can't be locked", async () => {
+    const repoUrl = "https://github.com/example/lock-fails";
+    modalServer.repoFiles.set(repoUrl, { ".gantry.yml": "setup: make prereqs\ntest: make test\n" });
+    modalServer.failLockNetwork = true;
+    try {
+      const taskId = "config-task-lock-fails";
+      await startTask(taskId, { prompt: "fix it", repoUrl });
+      const task = await waitForTask(taskId);
+      expect(task.status).toBe("FAILED");
+      expect(task.error).toMatch(/lock-network/);
+      const session = sessionFor(taskId)!;
+      expect(session.commands).toEqual(["make prereqs"]);
+      expect(session.networkLockedAfterCommands).toBeNull();
+      expect(session.terminated).toBe(true);
+    } finally {
+      modalServer.failLockNetwork = false;
+    }
   });
 
   it("fails the task on an invalid .gantry.yml", async () => {

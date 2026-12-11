@@ -256,6 +256,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
       }
     }
 
+    // Cut the sandbox off from the network before the model runs anything (threat model T4 / B5).
+    // Clone and setup could reach GitHub and the package registries; from here on nothing can, so
+    // code the agent writes or runs can't send the repo out. If the lock fails, callSandbox throws
+    // and the task fails rather than run with the network open.
+    await callSandbox("/session/lock-network", {});
+
     // 3. The tools. Their descriptions come from agent-config.json (below). Sandbox failures in runCommand, getDiff and runTests throw and fail the task;
     //    the file tools hand their errors back to the model.
     const tools: AgentTool[] = [

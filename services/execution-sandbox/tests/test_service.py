@@ -88,6 +88,56 @@ def test_terminates_the_sandbox_when_checkout_fails(client, auth):
     assert FakeSandbox.created[0].terminated
 
 
+# ── Outbound network ─────────────────────────────────────────────
+
+
+def test_sandbox_starts_with_only_github_and_package_registries_reachable(client, auth):
+    client.post("/session/create", json={}, headers=auth)
+    policy = FakeSandbox.created[0].create_kwargs["outbound_policy"]
+    allow, last = policy.routes
+    assert (allow.kind, allow.blocked) == ("tls", False)
+    assert set(allow.domains) == set(service.SETUP_DOMAINS)
+    assert "github.com" in allow.domains
+    # Everything else is blocked, and the catch-all comes last as Modal requires.
+    assert (last.kind, last.blocked) == ("any", True)
+    assert not policy.allow_tls_decryption
+
+
+def test_sandbox_is_not_created_with_block_network(client, auth):
+    # Modal can't change the policy of a sandbox created with block_network=True.
+    client.post("/session/create", json={}, headers=auth)
+    assert "block_network" not in FakeSandbox.created[0].create_kwargs
+
+
+def test_lock_network_blocks_all_outbound_traffic(client, auth):
+    client.post("/session/create", json={}, headers=auth)
+    res = client.post("/session/lock-network", json={"sandbox_id": "sb-1"}, headers=auth)
+    assert res.status_code == 200
+    assert res.json() == {"status": "locked"}
+    (policy,) = FakeSandbox.created[0].policy_updates
+    assert [(r.kind, r.blocked) for r in policy.routes] == [("any", True)]
+
+
+def test_lock_network_needs_the_token(client, auth):
+    client.post("/session/create", json={}, headers=auth)
+    res = client.post("/session/lock-network", json={"sandbox_id": "sb-1"})
+    assert res.status_code == 401
+    assert FakeSandbox.created[0].policy_updates == []
+
+
+def test_lock_network_needs_a_sandbox_id(client, auth):
+    res = client.post("/session/lock-network", json={}, headers=auth)
+    assert res.status_code == 400
+
+
+def test_lock_network_reports_failure_so_the_run_stops(client, auth):
+    client.post("/session/create", json={}, headers=auth)
+    FakeSandbox.created[0].fail_policy_update = RuntimeError("rate limited")
+    res = client.post("/session/lock-network", json={"sandbox_id": "sb-1"}, headers=auth)
+    assert res.status_code == 502
+    assert "rate limited" in res.json()["detail"]
+
+
 # ── /exec, /file/*, /session/terminate ───────────────────────────
 
 
