@@ -1,4 +1,4 @@
 # Deploying the execution sandbox (services/execution-sandbox/service.py) to Modal.
-modal>=1.0
+modal>=1.7.0  # Sandbox.set_outbound_policy (egress lock)
 fastapi>=0.110.0
 pydantic>=2.0.0

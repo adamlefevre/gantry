@@ -13,6 +13,8 @@ export interface MockSession {
   /** Checked-out files the agent removed with `rm <path>`. */
   deleted: Set<string>;
   commands: string[];
+  /** How many commands had run when the sandbox's network was locked; null while it is open. */
+  networkLockedAfterCommands: number | null;
   terminated: boolean;
   createdAt: number;
 }
@@ -32,6 +34,8 @@ export class MockModalServer {
   public repoFiles: Map<string, Record<string, string>> = new Map();
   /** Exact command -> result, to simulate failing setup or test commands. */
   public commandResults: Map<string, { exit_code: number; stdout?: string; stderr?: string }> = new Map();
+  /** Make /session/lock-network fail, like the real service when Modal refuses the new policy. */
+  public failLockNetwork = false;
   public requests: MockRequestLog[] = [];
   public port: number = 0;
   public url: string = "";
@@ -77,6 +81,7 @@ export class MockModalServer {
               repoFiles: new Map(Object.entries(this.repoFiles.get(body.repo_url) ?? {})),
               deleted: new Set(),
               commands: [],
+              networkLockedAfterCommands: null,
               terminated: false,
               createdAt: Date.now(),
             };
@@ -203,6 +208,21 @@ export class MockModalServer {
             }
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ status: "ok", path, content, truncated: false }));
+            return;
+          }
+
+          // Route: /session/lock-network
+          if (pathname === "/session/lock-network" && req.method === "POST") {
+            if (this.failLockNetwork) {
+              res.writeHead(502, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ detail: "Could not lock the sandbox network: refused" }));
+              return;
+            }
+            if (session) {
+              session.networkLockedAfterCommands = session.commands.length;
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ status: "locked" }));
             return;
           }
 
