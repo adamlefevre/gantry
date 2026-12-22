@@ -23,7 +23,7 @@
 | `budgets.maxCommandOutputChars` | How much of a command's output (the tail) is kept and shown to the model: setup commands, `runTests` and `runCommand`. |
 | `budgets.readLimitLines` | How many lines `readFile` returns when the model asks for no range (`{readLimit}` in tool descriptions). A read cut at this limit says how to get the rest. |
 | `systemPrompt.*` | Sections joined in order: `intro`, `withRepo` (only with a cloned repo), `task`, then `withTests` or `withoutTests`, then `closing`. |
-| `tools.<name>` | Offer this tool, with this description. Leave a tool out to stop offering it. |
+| `tools.<name>` | Offer this tool, with this description. Leave a tool out to stop offering it. Without `submitRedTest`, red-green is off and every run is unverified. |
 
 Placeholders: `{repoUrl}`, `{ref}` and `{testCommand}` in the prompt; `{readLimit}`, `{maxLineLength}` and `{testCommand}` in tool descriptions. Other braces are left as written.
 

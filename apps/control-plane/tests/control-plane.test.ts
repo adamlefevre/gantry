@@ -450,7 +450,9 @@ describe(".gantry.yml", () => {
     await startTask(taskId, { prompt: "fix it", repoUrl });
     const task = await waitForTask(taskId);
 
-    expect(task).toMatchObject({ verification: "pending", test_command: "npm test" });
+    // The scripted agent never submits a red test, so the factory had nothing to check.
+    expect(task).toMatchObject({ verification: "unverified", test_command: "npm test" });
+    expect(JSON.parse(task.red_green)).toMatchObject({ result: "unverified", reason: expect.stringMatching(/never submitted/) });
     const commands = sessionFor(taskId)!.commands;
     expect(commands.slice(0, 2)).toEqual(["npm ci", "npm run build"]);
     // Setup ran online; the network was locked right after it, before any agent command.

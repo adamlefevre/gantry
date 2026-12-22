@@ -45,6 +45,8 @@ export class MockGitHubServer {
   public trees: Array<{ repo: string; body: any; sha: string }> = [];
   public commits: Array<{ repo: string; body: any; sha: string }> = [];
   public refs = new Map<string, string>();
+  /** Writes to issues, oldest first: "POST /comments", "POST /labels", "DELETE /labels/<name>". */
+  public issueWrites: Array<{ repo: string; issue: number; call: string; body: any }> = [];
   public pulls: Array<{ repo: string; body: any; number: number }> = [];
 
   async start(): Promise<string> {
@@ -125,6 +127,12 @@ export class MockGitHubServer {
     if (!repoMatch) return send(404, { message: "Not Found" });
     const repo = `${repoMatch[1]}/${repoMatch[2]}`;
     const rest = repoMatch[3];
+    const issueWrite = rest.match(/^\/issues\/(\d+)(\/comments|\/labels(?:\/[^/]+)?)$/);
+    if (issueWrite && method !== "GET") {
+      if (!this.tokenFor(bearer, repo, "issues", "write")) return send(403, { message: "Resource not accessible by integration" });
+      this.issueWrites.push({ repo, issue: Number(issueWrite[1]), call: `${method} ${decodeURIComponent(issueWrite[2])}`, body });
+      return send(method === "POST" ? 201 : 200, {});
+    }
     const need = rest === "/pulls" ? "pull_requests" : "contents";
     if (!this.tokenFor(bearer, repo, need, method === "GET" ? "read" : "write")) {
       return send(403, { message: "Resource not accessible by integration" });

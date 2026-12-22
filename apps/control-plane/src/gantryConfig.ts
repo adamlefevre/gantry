@@ -35,8 +35,9 @@ export interface GantryConfig {
 }
 
 /**
- * `unverified`: the repo has no `test:` command, so the run can only ever produce a draft PR.
- * `pending`: a test command exists; factory red-green verification (rollout step 4) sets the result.
+ * `unverified`: there's nothing to check the change against: no `test:` command, or no confirmed red test.
+ * `pending`: the factory can check it. The outcome is in `redGreen` (src/redGreen.ts), not here: v1 of
+ * the telemetry contract fixes this field to these two values.
  */
 export type Verification = "unverified" | "pending";
 

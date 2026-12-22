@@ -1,11 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { runAgentLoop, type AgentTelemetry } from "./agent";
-import { TaskInputError } from "./github";
+import { isBug, TaskInputError } from "./github";
+import { handIssueToHuman, HUMAN_LABEL } from "./issueReport";
 import { resolveTaskInput, type TaskInput, type TaskStartBody } from "./taskInput";
 import { parseAllowlist } from "./repoPolicy";
 import type { Verification } from "./gantryConfig";
 import { createInstallationToken, type GitHubAppCredentials } from "./githubApp";
-import { branchName, noMentions, openDraftPullRequest } from "./pullRequest";
+import { branchName, describeRedGreen, noMentions, openDraftPullRequest } from "./pullRequest";
 import { validateRef } from "./repoPolicy";
 import type { WebhookStartBody } from "./webhook";
 import type { WorkspaceChanges } from "./workspaceChanges";
@@ -61,6 +62,8 @@ export interface TaskRecord {
   /** Null until .gantry.yml has been read. */
   verification: Verification | null;
   test_command: string | null;
+  /** The factory's red-green check, as RedGreenReport JSON. Null until a run returns telemetry. */
+  red_green: string | null;
   /** The agent config the run used (agent-config.json `version`, and the hash after overrides). */
   agent_config_version: string | null;
   agent_config_hash: string | null;
@@ -114,6 +117,8 @@ interface PullRequestPlan {
 
 /** Installation permissions per use: fetching the issue reads only; opening the PR writes code and PRs. */
 const READ_ISSUE_PERMISSIONS = { issues: "read", metadata: "read" } as const;
+/** Asked for only when red-green failed, so an App without it still opens PRs. */
+const REPORT_ISSUE_PERMISSIONS = { issues: "write", metadata: "read" } as const;
 const OPEN_PR_PERMISSIONS = { contents: "write", pull_requests: "write", metadata: "read" } as const;
 /** A failed run's error is kept on its row up to this length (setup errors carry stderr). */
 const MAX_ERROR_CHARS = 4000;
@@ -197,6 +202,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       ["pr_branch", "TEXT"],
       ["pr_error", "TEXT"],
       ["error", "TEXT"],
+      ["red_green", "TEXT"],
     ];
     for (const [col, type] of added) {
       if (!cols.includes(col)) this.sql.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
@@ -366,7 +372,7 @@ export class TaskCoordinator extends DurableObject<Env> {
          input_tokens=NULL, output_tokens=NULL, cache_write_tokens=NULL, cache_read_tokens=NULL,
          total_tokens=NULL, cost_usd=NULL, price_table_version=NULL,
          trigger=excluded.trigger, webhook_delivery_id=excluded.webhook_delivery_id, installation_id=excluded.installation_id,
-         pr_url=NULL, pr_number=NULL, pr_branch=NULL, pr_error=NULL, error=NULL, updated_at=excluded.updated_at`,
+         pr_url=NULL, pr_number=NULL, pr_branch=NULL, pr_error=NULL, error=NULL, red_green=NULL, updated_at=excluded.updated_at`,
       taskId, prompt, repo?.url ?? null, repo?.ref ?? null, issue?.number ?? null, issue?.url ?? null,
       issue?.updatedAt ?? null, issue?.sha256 ?? null, now, start.trigger, start.deliveryId ?? null,
       start.installationId ?? null, now, now
@@ -401,6 +407,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         repo,
         startedAt,
         collectChanges: pr !== undefined,
+        testRequired: input.issue ? isBug(input.issue.labels) : false,
         onChanges: (c) => {
           changes = c;
         },
@@ -444,6 +451,10 @@ export class TaskCoordinator extends DurableObject<Env> {
           this.broadcast({ type: "THOUGHT_STREAM", taskId, chunk: textChunk });
         }
       });
+      this.sql.exec(
+        `UPDATE tasks SET verification = ?, red_green = ?, updated_at = ? WHERE id = ?`,
+        telemetryData.verification, JSON.stringify(telemetryData.redGreen), new Date().toISOString(), taskId
+      );
       if (pr) {
         const ok = await this.openPullRequest(taskId, input, startedAt, pr, telemetryData, changes);
         if (!ok) finalStatus = "FAILED";
@@ -495,9 +506,10 @@ export class TaskCoordinator extends DurableObject<Env> {
   }
 
   /**
-   * Commits the run's changes to a new branch and opens a draft PR. Always a draft for now: the
-   * factory doesn't verify changes yet (red-green is rollout step 4), so a person reviews each one.
-   * Returns false, with the reason in pr_error, when it couldn't; no changes isn't a failure.
+   * Commits the run's changes to a new branch and opens a draft PR. Always a draft, whatever
+   * red-green found: it can't tell whether the red test reproduces the issue, so a person reviews each one.
+   * A failed red-green check opens no PR: the issue gets a comment and the ready-for-human label.
+   * Returns false, with the reason in pr_error, when there's no PR for a reason like these; no changes isn't a failure.
    */
   private async openPullRequest(
     taskId: string,
@@ -518,6 +530,15 @@ export class TaskCoordinator extends DurableObject<Env> {
       return false;
     };
 
+    if (telemetry.redGreen.result === "failed") {
+      const reason = `no PR opened: red-green failed: ${telemetry.redGreen.reason}`;
+      try {
+        await this.reportFailedCheck(taskId, input, pr, telemetry);
+        return fail(reason);
+      } catch (e) {
+        return fail(`${reason}; and Gantry couldn't update the issue: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     if (!changes) return fail("the run didn't report its changes");
     if (changes.problems.length > 0) {
       return fail(`no PR opened: ${changes.problems.slice(0, 10).join("; ")}`);
@@ -542,7 +563,8 @@ export class TaskCoordinator extends DurableObject<Env> {
       `Fixes #${issue.number}`,
       "",
       `Gantry wrote this change after the issue was labeled \`${this.env.GANTRY_TRIGGER_LABEL || "ready-for-agent"}\`.`,
-      "**It's a draft because nothing has verified it yet:** Gantry doesn't run red-green checks of its own yet, so review it as you would a stranger's PR.",
+      "",
+      ...describeRedGreen(telemetry.redGreen),
       "",
       "| | |",
       "|---|---|",
@@ -550,7 +572,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       `| Base commit | ${telemetry.commitSha} |`,
       `| Model | \`${telemetry.model}\` (effort ${telemetry.effort}) |`,
       `| Agent config | ${telemetry.agentConfigVersion} (\`${telemetry.agentConfigHash}\`) |`,
-      `| Verification | ${telemetry.verification} |`,
+      `| Verification | red-green ${telemetry.redGreen.result} |`,
       `| Cost | ${cost} |`,
       "",
       "Files changed:",
@@ -580,6 +602,31 @@ export class TaskCoordinator extends DurableObject<Env> {
     } catch (e) {
       return fail(`no PR opened: ${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+
+  /** Red-green failed: says why on the issue and hands it to a person, in place of a PR. */
+  private async reportFailedCheck(taskId: string, input: TaskInput, pr: PullRequestPlan, telemetry: AgentTelemetry): Promise<void> {
+    const creds = this.appCredentials();
+    if (!creds || !input.issue) throw new Error("the GitHub App isn't configured");
+    const triggerLabel = this.env.GANTRY_TRIGGER_LABEL || "ready-for-agent";
+    const comment = [
+      "Gantry worked on this issue but opened no PR, because its change failed the check.",
+      "",
+      ...describeRedGreen(telemetry.redGreen),
+      "",
+      `Task \`${taskId}\`, base commit ${telemetry.commitSha}. The patch is in the task's telemetry record.`,
+      `The issue is now labeled \`${HUMAN_LABEL}\`. To have Gantry try again, add \`${triggerLabel}\` back.`,
+    ].join("\n");
+    const token = await createInstallationToken(creds, pr.installationId, pr.repo, REPORT_ISSUE_PERMISSIONS);
+    await handIssueToHuman({
+      apiUrl: this.env.GITHUB_API_URL,
+      token,
+      owner: pr.owner,
+      repo: pr.repo,
+      issue: input.issue.number,
+      triggerLabel,
+      comment: noMentions(comment),
+    });
   }
 
   private broadcast(message: object): void {

@@ -120,12 +120,13 @@ function deliver(
   return (opts.on ?? mf).dispatchFetch("http://localhost/webhooks/github", { method: "POST", headers, body });
 }
 
-function seedIssue(n: number, marker: string) {
+function seedIssue(n: number, marker: string, labels: string[] = []) {
   github.issues.set(`${REPO}#${n}`, {
     title: `Issue ${n}`,
     body: `${marker} Fix the count.`,
     html_url: `${REPO_URL}/issues/${n}`,
     updated_at: "2026-11-29T00:00:00Z",
+    labels: labels.map((name) => ({ name })),
   });
 }
 
@@ -280,9 +281,130 @@ describe("GitHub webhook: label to draft PR", () => {
     expect(pr.body.body).toMatch(/^Fixes #10\n/);
     expect(pr.body.body).toContain("`src/count.py` (modified)");
     expect(pr.body.body).toContain("`old.txt` (deleted)");
+    expect(pr.body.body).toContain("**Unverified.**");
+    expect(pr.body.body).toContain("the repo has no test command in .gantry.yml");
     expect(task.pr_number).toBe(pr.number);
     expect(task.pr_url).toBe(`https://github.com/${REPO}/pull/${pr.number}`);
     expect(task.pr_branch).toBe(pr.body.head);
+  });
+
+  it("says in the draft PR, the task row and telemetry that red-green passed", async () => {
+    const marker = "[wh-red-green]";
+    seedIssue(16, marker);
+    const files = modal.repoFiles.get(REPO_URL)!;
+    modal.repoFiles.set(REPO_URL, { ...files, ".gantry.yml": "test: pytest wh-suite\n" });
+    modal.commandResults.set("pytest wh-red", (s) => ({ exit_code: s.files.get("src/count.py")?.includes("+ 1") === false ? 0 : 1 }));
+    modal.commandResults.set("pytest wh-suite", { exit_code: 0 });
+    anthropic.script(marker, [
+      { toolCalls: [{ name: "writeFile", args: { path: "tests/test_count.py", content: "assert count([]) == 0\n" } }] },
+      { toolCalls: [{ name: "submitRedTest", args: { testFiles: ["tests/test_count.py"], testCommand: "pytest wh-red" } }] },
+      { toolCalls: [{ name: "readFile", args: { path: "src/count.py" } }] },
+      { toolCalls: [{ name: "editFile", args: { path: "src/count.py", edits: [{ oldText: "len(xs) + 1", newText: "len(xs)" }] } }] },
+      { text: "Fixed." },
+    ]);
+    try {
+      await deliver(labeled(16));
+      const task = await waitForTask(16);
+      expect(task).toMatchObject({ status: "RESOLVED", pr_error: null });
+      expect(JSON.parse(task.red_green)).toMatchObject({ result: "passed", redExitCode: 1, greenExitCode: 0, suiteExitCode: 0 });
+
+      const pr = github.pulls.at(-1)!;
+      expect(pr.body.draft).toBe(true);
+      expect(pr.body.body).toMatch(/^Fixes #16\n/);
+      expect(pr.body.body).toContain("**Red-green passed.**");
+      expect(pr.body.body).toContain("| Verification | red-green passed |");
+      expect(pr.body.body).toContain("pytest wh-red\ntests/test_count.py");
+
+      const bucket = await mf.getR2Bucket("GANTRY_BUCKET");
+      const { objects } = await bucket.list({ prefix: "telemetry/" });
+      const key = objects.map((o) => o.key).find((k) => k.endsWith(`/${task.id}.json`))!;
+      const record = (await (await bucket.get(key))!.json()) as any;
+      // v1 keeps `verification` to its two values; the outcome is the added field.
+      expect(record.verification).toBe("pending");
+      expect(record.redGreen).toEqual(JSON.parse(task.red_green));
+    } finally {
+      modal.repoFiles.set(REPO_URL, files);
+    }
+  });
+
+  describe("when red-green fails", () => {
+    const files = { "src/count.py": "def count(xs):\n    return len(xs) + 1\n" };
+    let original: Record<string, string>;
+    beforeAll(() => {
+      original = modal.repoFiles.get(REPO_URL)!;
+      modal.repoFiles.set(REPO_URL, { ...files, ".gantry.yml": "test: pytest wh-suite\n" });
+      modal.commandResults.set("pytest wh-never", { exit_code: 1 });
+    });
+    afterAll(() => void modal.repoFiles.set(REPO_URL, original));
+
+    const badFix = [
+      { toolCalls: [{ name: "writeFile", args: { path: "tests/test_count.py", content: "assert False\n" } }] },
+      { toolCalls: [{ name: "submitRedTest", args: { testFiles: ["tests/test_count.py"], testCommand: "pytest wh-never" } }] },
+    ];
+
+    it("opens no PR, says why on the issue, and swaps the trigger label for ready-for-human", async () => {
+      seedIssue(17, "[wh-rg-failed]");
+      anthropic.script("[wh-rg-failed]", badFix);
+      const [pulls, trees, tokens] = [github.pulls.length, github.trees.length, github.tokens.length];
+      await deliver(labeled(17));
+      const task = await waitForTask(17);
+      expect(task).toMatchObject({ status: "FAILED", pr_url: null, error: null });
+      expect(task.pr_error).toBe("no PR opened: red-green failed: the red test still fails (exit 1)");
+      expect([github.pulls.length, github.trees.length]).toEqual([pulls, trees]);
+
+      const writes = github.issueWrites.filter((w) => w.issue === 17);
+      expect(writes.map((w) => w.call)).toEqual(["POST /comments", "POST /labels", "DELETE /labels/ready-for-agent"]);
+      expect(writes[0].body.body).toContain("**Red-green failed.**");
+      expect(writes[0].body.body).toContain("pytest wh-never");
+      expect(writes[1].body).toEqual({ labels: ["ready-for-human"] });
+      // No token that can write code or PRs is minted for a run that opens none.
+      expect(github.tokens.slice(tokens).map((t) => t.permissions)).toEqual([
+        { issues: "read", metadata: "read" },
+        { issues: "write", metadata: "read" },
+      ]);
+    });
+
+    it("keeps the reason on the task when it can't update the issue", async () => {
+      seedIssue(18, "[wh-rg-no-perm]");
+      anthropic.script("[wh-rg-no-perm]", badFix);
+      github.failRoutes.set(`POST /repos/${REPO}/issues/18/comments`, 403);
+      try {
+        await deliver(labeled(18));
+        const task = await waitForTask(18);
+        expect(task.status).toBe("FAILED");
+        expect(task.pr_error).toMatch(/red test still fails.*couldn't update the issue.*403/);
+      } finally {
+        github.failRoutes.clear();
+      }
+    });
+
+    it("doesn't let an issue labeled bug end with no test", async () => {
+      seedIssue(19, "[wh-bug]", ["Bug", "ready-for-agent"]);
+      anthropic.script("[wh-bug]", [
+        { toolCalls: [{ name: "noTestApplicable", args: { reason: "too hard" } }] },
+        { toolCalls: [{ name: "writeFile", args: { path: "x.txt", content: "x\n" } }] },
+      ]);
+      const pulls = github.pulls.length;
+      await deliver(labeled(19));
+      const task = await waitForTask(19);
+      expect(task.status).toBe("FAILED");
+      expect(JSON.parse(task.red_green)).toMatchObject({ result: "failed", redTestCommand: null, reason: expect.stringMatching(/labeled bug.*never submitted/) });
+      expect(github.pulls.length).toBe(pulls);
+      expect(github.issueWrites.filter((w) => w.issue === 19)).toHaveLength(3);
+    });
+
+    it("still opens an unverified draft when no test applies to an issue that isn't a bug", async () => {
+      seedIssue(20, "[wh-docs]", ["documentation"]);
+      anthropic.script("[wh-docs]", [
+        { toolCalls: [{ name: "noTestApplicable", args: { reason: "docs only" } }] },
+        { toolCalls: [{ name: "writeFile", args: { path: "x.txt", content: "x\n" } }] },
+      ]);
+      await deliver(labeled(20));
+      const task = await waitForTask(20);
+      expect(task.status).toBe("RESOLVED");
+      expect(github.pulls.at(-1)!.body).toMatchObject({ draft: true, body: expect.stringContaining("**Unverified.**") });
+      expect(github.issueWrites.filter((w) => w.issue === 20)).toEqual([]);
+    });
   });
 
   it("ignores a redelivery of a delivery it already handled", async () => {

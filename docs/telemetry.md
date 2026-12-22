@@ -28,11 +28,26 @@ The factory's only link to the lakehouse ([gantry-lakehouse](https://github.com/
 | `stepsCount` | number | Agent loop steps used |
 | `commitSha` | string \| null | Commit the sandbox checked out; null with no repo. With `patch`, it says exactly what the diff applies to. Optional: older records lack it. |
 | `patch` | string | Final diff from the sandbox (`git add --all --intent-to-add && git diff HEAD`), so files the agent created or deleted are included. Records written before ADR 0007 used `git diff` and left deleted files out. |
-| `verification` | `"unverified"` \| `"pending"` | See `GLOSSARY.md` |
+| `verification` | `"unverified"` \| `"pending"` | See `GLOSSARY.md`. `pending` doesn't mean the check is outstanding: when `redGreen` is there, read the outcome from `redGreen.result`. |
+| `redGreen` | object | The factory's own red-green check, below. Optional: older records lack it. |
 | `testCommand` | string \| null | `test:` from `.gantry.yml` |
 | `startedAt` | string | ISO-8601 UTC: when the task's `/start` was accepted. Added with the cost fields; older records lack it. |
 | `completedAt` | string | ISO-8601 UTC |
 | `durationMs` | number | `completedAt` minus `startedAt`: setup, the agent loop and the final diff. |
+
+`redGreen` (`RedGreenReport` in `apps/control-plane/src/redGreen.ts`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `result` | `"passed"` \| `"failed"` \| `"unverified"` | `passed`: the red test failed on `commitSha`, then it and `testCommand` passed on `patch`. `failed`: the final change didn't pass, or the issue is labeled `bug` and no red test was confirmed (then `redTestCommand` is null). `unverified`: nothing to check against; `reason` says why. |
+| `reason` | string \| null | Why the result isn't `passed`. Can hold text the agent wrote. |
+| `redTestCommand` | string \| null | The agent's command for the red test, cut at 500 characters. Null if none was confirmed. |
+| `redTestFiles` | string[] | The red test's files, as the agent submitted them. |
+| `redExitCode` | number \| null | The red test on the original code. Never 0. |
+| `greenExitCode` | number \| null | The red test in the last check. |
+| `suiteExitCode` | number \| null | `testCommand` in the last check. Null if the red test failed first. |
+| `fixRetries` | number | Failed checks sent back to the agent, at most 2. |
+| `redTestModified` | boolean | The agent changed a red test file after submitting it. The factory put it back. |
 
 Fields added to v1 are optional for readers: records written before they existed don't have them. Adding a field is a v1 change; renaming, removing or retyping one needs v2.
 
