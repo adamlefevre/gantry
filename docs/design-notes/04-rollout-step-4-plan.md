@@ -3,6 +3,11 @@
 - Date: 2026-11-10
 - Status: plan. It builds on ADR 0004 (Proposed) and ADR 0001 decision 4.
 - **Later:** ADR 0005 moved the loop off the AI SDK onto the Anthropic SDK. `agent.ts` already runs one model call per turn, so read `generateText({maxSteps: 1})` below as one `messages.create` plus its tool results. Tool calls now run one at a time, so the per-path mutation queue isn't needed, and the mock is `tests/mock-anthropic-server.ts` (`ANTHROPIC_BASE_URL`).
+- **Built so far:** the smallest red-green (`src/redGreen.ts`), inside today's single loop rather than as separate stages. It differs from the plan below:
+  - a green that fails after two retries still gets a draft PR, marked failed. The plan has no PR, a comment and a relabel, which need `issues: write`;
+  - a red test that's never confirmed leaves the run `unverified` rather than `flawed`;
+  - the result is an optional v1 telemetry field, `redGreen`, and `verification` keeps its two values;
+  - the reviewer, the `outcome` field and checkpoints aren't built.
 - Inputs:
   - Vercel's post on building a software factory for the AI SDK (its stages, evidence, run outcomes, and an eval case per failure);
   - eve's harness at `1.0.0-rc.9`, for `edit_file`, `read_file` paging, the read-before-write guard and crash recovery (design note 03).

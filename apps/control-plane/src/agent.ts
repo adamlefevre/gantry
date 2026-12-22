@@ -19,6 +19,7 @@ import {
 import { UsageMeter } from "./pricing";
 import { prepareEditArguments } from "./tools/editMatching";
 import { FileTools, MAX_LINE_LENGTH } from "./tools/fileTools";
+import { RedGreen, unverifiedReport, type RedGreenReport } from "./redGreen";
 import { collectWorkspaceChanges, type WorkspaceChanges } from "./workspaceChanges";
 
 /** The checked-in default model and effort; agent-config.json is the source, these are for reference. */
@@ -86,8 +87,10 @@ export interface AgentTelemetry {
   patch: string;
   /** The commit the sandbox checked out; null with no repo, or an older sandbox service. */
   commitSha: string | null;
-  /** Whether the run can be verified: no `test:` in .gantry.yml means unverified (draft PR only). */
+  /** `unverified`: nothing to check the change against. `pending`: a red test was confirmed; see `redGreen`. */
   verification: Verification;
+  /** What the factory's own red-green check found (src/redGreen.ts). */
+  redGreen: RedGreenReport;
   testCommand: string | null;
   /** When the run started (the task's /start) and finished, ISO-8601 UTC, and the time between. */
   startedAt: string;
@@ -377,6 +380,72 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
         }
       }
     ];
+    const exec = (command: string) => callSandbox("/exec", { command }) as Promise<ExecResult>;
+    /** Null when red-green can't run; `redGreenOff` then says why. */
+    let redGreen: RedGreen | null = null;
+    let redGreenOff = "the repo has no test command in .gantry.yml";
+    if (config.test && !agentConfig.tools.submitRedTest) {
+      redGreenOff = "agent-config.json doesn't offer submitRedTest";
+    }
+    if (config.test && agentConfig.tools.submitRedTest) {
+      const verifier = new RedGreen({
+        suiteCommand: config.test,
+        baseCommit: commitSha,
+        exec,
+        runCheck: async (name, command) => {
+          const data = (await callSandbox("/exec", { command, timeout_seconds: budgets.testTimeoutSeconds })) as ExecResult;
+          const output = {
+            exit_code: data.exit_code,
+            stdout: tail(data.stdout, budgets.maxCommandOutputChars),
+            stderr: tail(data.stderr, budgets.maxCommandOutputChars)
+          };
+          onStep({ stepIndex: ++stepCounter, toolName: name, input: { command }, output });
+          return output;
+        },
+        readFile: readSandboxFile,
+        writeFile: async (path, content) => {
+          await callSandbox("/file/write", { path, content });
+        },
+        captureChanges: () => captureChanges()
+      });
+      redGreen = verifier;
+      tools.push(
+        {
+          definition: {
+            name: "submitRedTest",
+            input_schema: {
+              type: "object",
+              properties: {
+                testFiles: {
+                  type: "array",
+                  items: { type: "string" },
+                  description: "Every file you added or edited for the test, relative to the repo root"
+                },
+                testCommand: { type: "string", description: "Command that runs only this test, from the repo root" }
+              },
+              required: ["testFiles", "testCommand"]
+            }
+          },
+          schema: z.object({
+            testFiles: z.array(z.string().min(1)).min(1).max(20),
+            testCommand: z.string().trim().min(1).max(1000)
+          }),
+          run: (input) => audited("submitRedTest", input, () => verifier.submitRedTest(input))
+        },
+        {
+          definition: {
+            name: "noTestApplicable",
+            input_schema: {
+              type: "object",
+              properties: { reason: { type: "string", description: "Why no test can cover this change" } },
+              required: ["reason"]
+            }
+          },
+          schema: z.object({ reason: z.string().trim().min(1) }),
+          run: (input) => audited("noTestApplicable", input, async () => verifier.noTestApplicable(input.reason))
+        }
+      );
+    }
     if (config.test) {
       const testCommand = config.test;
       tools.push({
@@ -410,6 +479,21 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
     for (const t of offered) {
       t.definition.description = fillTemplate(agentConfig.tools[t.definition.name as keyof AgentConfig["tools"]]!, descriptionValues);
     }
+
+    // The patch, and the changed files for a PR. With red-green on, this is what the last check ran against.
+    let patch: string | null = null;
+    const captureChanges = async () => {
+      patch = ((await callSandbox("/exec", { command: DIFF_COMMAND })) as { stdout: string }).stdout || "";
+      if (!options.collectChanges) return;
+      let changes: WorkspaceChanges;
+      try {
+        changes = await collectWorkspaceChanges({ exec, readFile: readSandboxFile }, commitSha);
+      } catch (e) {
+        changes = { files: [], problems: [`couldn't read the changes from the sandbox: ${e instanceof Error ? e.message : String(e)}`] };
+      }
+      options.onChanges?.(changes);
+    };
+
     const toolsByName = new Map(offered.map((t) => [t.definition.name, t]));
 
     /** Runs one tool call and returns its result block. Bad input goes back to the model as an error. */
@@ -457,7 +541,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
       // The token budget is spent: keep what the agent has done and stop, as at the turn budget.
       if (budgets.maxTotalTokens !== null && meter.totalTokens >= budgets.maxTotalTokens) break;
 
-      messages.push({ role: "assistant", content: response.content });
+      // The API refuses an empty assistant message, and a failed check may add a message after this one.
+      if (response.content.length > 0) messages.push({ role: "assistant", content: response.content });
       const toolUses = response.content.filter(
         (b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use"
       );
@@ -474,23 +559,15 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
         messages.push({ role: "user", content: "Your reply hit the output limit. Continue, in smaller steps." });
         continue;
       }
-      break;
+      // The agent thinks it's done. The factory checks, and may send it back.
+      const next = (await redGreen?.agentStopped(turn + 1 < budgets.maxTurns)) ?? null;
+      if (next === null) break;
+      messages.push({ role: "user", content: next });
     }
 
-    // Capture final patch
-    const patchRes = (await callSandbox("/exec", { command: DIFF_COMMAND })) as { stdout: string };
-    if (options.collectChanges) {
-      let changes: WorkspaceChanges;
-      try {
-        changes = await collectWorkspaceChanges(
-          { exec: (command) => callSandbox("/exec", { command }) as Promise<ExecResult>, readFile: readSandboxFile },
-          commitSha
-        );
-      } catch (e) {
-        changes = { files: [], problems: [`couldn't read the changes from the sandbox: ${e instanceof Error ? e.message : String(e)}`] };
-      }
-      options.onChanges?.(changes);
-    }
+    // A run that hit its budget gets its check here.
+    const report = redGreen ? await redGreen.finish() : unverifiedReport(redGreenOff);
+    if (patch === null) await captureChanges();
     const completedAt = new Date();
 
     return {
@@ -504,9 +581,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
       costUsd: meter.costUsd,
       priceTableVersion: meter.priceTableVersion,
       stepsCount: stepCounter,
-      patch: patchRes.stdout || "",
+      patch: patch ?? "",
       commitSha,
-      verification,
+      verification: report.result === "unverified" ? "unverified" : verification,
+      redGreen: report,
       testCommand: config.test ?? null,
       startedAt: startedAt.toISOString(),
       completedAt: completedAt.toISOString(),

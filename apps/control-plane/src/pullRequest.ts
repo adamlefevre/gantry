@@ -1,4 +1,5 @@
 import { githubHeaders } from "./githubApp";
+import type { RedGreenReport } from "./redGreen";
 import type { ChangedFile } from "./workspaceChanges";
 
 /**
@@ -92,6 +93,30 @@ export async function openDraftPullRequest(opts: OpenPullRequestOptions): Promis
 /** Text from an issue or the agent can go into a title, but mustn't ping anyone. */
 export function noMentions(text: string): string {
   return text.replace(/@(?=[A-Za-z0-9])/g, "@​");
+}
+
+/** A fenced block that text from the agent can't close early: the fence is longer than any backtick run in it. */
+function fenced(text: string): string[] {
+  const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  return [`${fence}text`, text, fence];
+}
+
+/** The PR body's verification section. The reason and the command can hold text the agent wrote. */
+export function describeRedGreen(r: RedGreenReport): string[] {
+  const draft = "It's a draft: review it as you would a stranger's PR.";
+  if (r.result === "unverified") {
+    return [`**Unverified.** Gantry couldn't check this change. ${draft} Why:`, "", ...fenced(r.reason ?? "unknown")];
+  }
+  const retries = `${r.fixRetries} ${r.fixRetries === 1 ? "retry" : "retries"}`;
+  const headline =
+    r.result === "passed"
+      ? `**Red-green passed.** The new test fails on the base commit. With this change, it and the full test command pass (${retries}). ` +
+        `Gantry can't tell whether the test really reproduces the issue. ${draft}`
+      : `**Red-green failed.** The new test fails on the base commit, but this change doesn't pass: ${r.reason} (${retries}). ${draft}`;
+  const lines = [headline, "", `Red test (exit ${r.redExitCode} on the base commit):`, "", ...fenced([r.redTestCommand, ...r.redTestFiles].join("\n"))];
+  if (r.redTestModified) lines.push("", "The agent changed the red test after submitting it. Gantry put the submitted version back.");
+  return lines;
 }
 
 /** `gantry/issue-12-20261129t025512`: one new branch per run, so a re-run never touches an old PR's branch. */

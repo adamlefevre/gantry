@@ -280,9 +280,50 @@ describe("GitHub webhook: label to draft PR", () => {
     expect(pr.body.body).toMatch(/^Fixes #10\n/);
     expect(pr.body.body).toContain("`src/count.py` (modified)");
     expect(pr.body.body).toContain("`old.txt` (deleted)");
+    expect(pr.body.body).toContain("**Unverified.**");
+    expect(pr.body.body).toContain("the repo has no test command in .gantry.yml");
     expect(task.pr_number).toBe(pr.number);
     expect(task.pr_url).toBe(`https://github.com/${REPO}/pull/${pr.number}`);
     expect(task.pr_branch).toBe(pr.body.head);
+  });
+
+  it("says in the draft PR, the task row and telemetry that red-green passed", async () => {
+    const marker = "[wh-red-green]";
+    seedIssue(16, marker);
+    const files = modal.repoFiles.get(REPO_URL)!;
+    modal.repoFiles.set(REPO_URL, { ...files, ".gantry.yml": "test: pytest wh-suite\n" });
+    modal.commandResults.set("pytest wh-red", (s) => ({ exit_code: s.files.get("src/count.py")?.includes("+ 1") === false ? 0 : 1 }));
+    modal.commandResults.set("pytest wh-suite", { exit_code: 0 });
+    anthropic.script(marker, [
+      { toolCalls: [{ name: "writeFile", args: { path: "tests/test_count.py", content: "assert count([]) == 0\n" } }] },
+      { toolCalls: [{ name: "submitRedTest", args: { testFiles: ["tests/test_count.py"], testCommand: "pytest wh-red" } }] },
+      { toolCalls: [{ name: "readFile", args: { path: "src/count.py" } }] },
+      { toolCalls: [{ name: "editFile", args: { path: "src/count.py", edits: [{ oldText: "len(xs) + 1", newText: "len(xs)" }] } }] },
+      { text: "Fixed." },
+    ]);
+    try {
+      await deliver(labeled(16));
+      const task = await waitForTask(16);
+      expect(task).toMatchObject({ status: "RESOLVED", pr_error: null });
+      expect(JSON.parse(task.red_green)).toMatchObject({ result: "passed", redExitCode: 1, greenExitCode: 0, suiteExitCode: 0 });
+
+      const pr = github.pulls.at(-1)!;
+      expect(pr.body.draft).toBe(true);
+      expect(pr.body.body).toMatch(/^Fixes #16\n/);
+      expect(pr.body.body).toContain("**Red-green passed.**");
+      expect(pr.body.body).toContain("| Verification | red-green passed |");
+      expect(pr.body.body).toContain("pytest wh-red\ntests/test_count.py");
+
+      const bucket = await mf.getR2Bucket("GANTRY_BUCKET");
+      const { objects } = await bucket.list({ prefix: "telemetry/" });
+      const key = objects.map((o) => o.key).find((k) => k.endsWith(`/${task.id}.json`))!;
+      const record = (await (await bucket.get(key))!.json()) as any;
+      // v1 keeps `verification` to its two values; the outcome is the added field.
+      expect(record.verification).toBe("pending");
+      expect(record.redGreen).toEqual(JSON.parse(task.red_green));
+    } finally {
+      modal.repoFiles.set(REPO_URL, files);
+    }
   });
 
   it("ignores a redelivery of a delivery it already handled", async () => {

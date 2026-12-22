@@ -40,7 +40,7 @@ Three things shape how:
    - It refuses, rather than leaves out, a change it can't commit faithfully as text: symlinks, submodules, binary files, files over 1 MiB, text that isn't UTF-8, paths that aren't plain relative paths, anything in `.git/`, and **anything under `.github/workflows/`** (code that would run in the target repo's CI is a person's job, and the App has no Workflows permission). It also refuses a checkout the agent committed to itself. The reasons go on the task row as `pr_error`, and the task fails.
    - A run with no changes resolves with no PR.
 
-5. **Every PR is a draft, for now.**
+5. **Every PR is a draft, for now.** (Later: red-green now runs, and the body gives its result instead of saying nothing verified the change. PRs are still always drafts.)
    - The body starts `Fixes #<n>`, says plainly that nothing has verified the change, and records the task ID, base commit, model, agent-config version, verification and cost. It quotes nothing from the issue, and `@` in the title is defused, so the PR pings nobody.
    - Step 4's run outcomes then pick the PR's form: `success` a ready PR, `manual` a draft labeled unverified, `flawed` a comment and the `ready-for-human` label.
 

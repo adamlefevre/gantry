@@ -83,7 +83,8 @@ curl -s -H "Authorization: Bearer $GANTRY_API_TOKEN" "$GANTRY_URL/api/tasks/gh-a
 
 ## How it behaves
 
-- **Every PR is a draft,** because nothing verifies the change yet (red-green is rollout step 4). Review it as you would a stranger's.
+- **Every PR is a draft,** whatever the red-green result at the top of its body says. `passed` means a new test failed before the change and passes after it, along with the full test command; Gantry can't tell whether that test reproduces the issue. Review it as you would a stranger's.
+- **A PR can say red-green failed.** Gantry still opens it, so the attempt isn't lost.
 - **To try again,** remove the label and add it back. Each run gets its own branch and PR; Gantry never moves a branch that already exists. Close the old PR yourself.
 - **The same delivery twice** (GitHub's Redeliver button) starts nothing new, and neither does a label event that arrives while the issue's task is running. A delivery whose start failed (say, the App wasn't installed yet) does run when you redeliver it.
 - **No PR, task FAILED:** `pr_error` lists what Gantry wouldn't commit. It refuses symlinks, binary files, files over 1 MiB, non-UTF-8 text, workflow files and anything in `.git/`, rather than leave part of the change out.

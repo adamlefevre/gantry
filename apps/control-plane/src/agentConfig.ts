@@ -12,7 +12,7 @@ export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
 /** The tools agent.ts knows how to run. A config may offer fewer, never others. */
-export const TOOL_NAMES = ["runCommand", "readFile", "editFile", "writeFile", "getDiff", "runTests"] as const;
+export const TOOL_NAMES = ["runCommand", "readFile", "editFile", "writeFile", "getDiff", "runTests", "submitRedTest", "noTestApplicable"] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 /** Text is kept as arrays of lines, so a one-line change to a prompt is a one-line diff. */

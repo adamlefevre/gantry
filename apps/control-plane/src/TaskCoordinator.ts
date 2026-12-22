@@ -5,7 +5,7 @@ import { resolveTaskInput, type TaskInput, type TaskStartBody } from "./taskInpu
 import { parseAllowlist } from "./repoPolicy";
 import type { Verification } from "./gantryConfig";
 import { createInstallationToken, type GitHubAppCredentials } from "./githubApp";
-import { branchName, noMentions, openDraftPullRequest } from "./pullRequest";
+import { branchName, describeRedGreen, noMentions, openDraftPullRequest } from "./pullRequest";
 import { validateRef } from "./repoPolicy";
 import type { WebhookStartBody } from "./webhook";
 import type { WorkspaceChanges } from "./workspaceChanges";
@@ -61,6 +61,8 @@ export interface TaskRecord {
   /** Null until .gantry.yml has been read. */
   verification: Verification | null;
   test_command: string | null;
+  /** The factory's red-green check, as RedGreenReport JSON. Null until a run returns telemetry. */
+  red_green: string | null;
   /** The agent config the run used (agent-config.json `version`, and the hash after overrides). */
   agent_config_version: string | null;
   agent_config_hash: string | null;
@@ -197,6 +199,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       ["pr_branch", "TEXT"],
       ["pr_error", "TEXT"],
       ["error", "TEXT"],
+      ["red_green", "TEXT"],
     ];
     for (const [col, type] of added) {
       if (!cols.includes(col)) this.sql.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
@@ -366,7 +369,7 @@ export class TaskCoordinator extends DurableObject<Env> {
          input_tokens=NULL, output_tokens=NULL, cache_write_tokens=NULL, cache_read_tokens=NULL,
          total_tokens=NULL, cost_usd=NULL, price_table_version=NULL,
          trigger=excluded.trigger, webhook_delivery_id=excluded.webhook_delivery_id, installation_id=excluded.installation_id,
-         pr_url=NULL, pr_number=NULL, pr_branch=NULL, pr_error=NULL, error=NULL, updated_at=excluded.updated_at`,
+         pr_url=NULL, pr_number=NULL, pr_branch=NULL, pr_error=NULL, error=NULL, red_green=NULL, updated_at=excluded.updated_at`,
       taskId, prompt, repo?.url ?? null, repo?.ref ?? null, issue?.number ?? null, issue?.url ?? null,
       issue?.updatedAt ?? null, issue?.sha256 ?? null, now, start.trigger, start.deliveryId ?? null,
       start.installationId ?? null, now, now
@@ -444,6 +447,10 @@ export class TaskCoordinator extends DurableObject<Env> {
           this.broadcast({ type: "THOUGHT_STREAM", taskId, chunk: textChunk });
         }
       });
+      this.sql.exec(
+        `UPDATE tasks SET verification = ?, red_green = ?, updated_at = ? WHERE id = ?`,
+        telemetryData.verification, JSON.stringify(telemetryData.redGreen), new Date().toISOString(), taskId
+      );
       if (pr) {
         const ok = await this.openPullRequest(taskId, input, startedAt, pr, telemetryData, changes);
         if (!ok) finalStatus = "FAILED";
@@ -495,8 +502,8 @@ export class TaskCoordinator extends DurableObject<Env> {
   }
 
   /**
-   * Commits the run's changes to a new branch and opens a draft PR. Always a draft for now: the
-   * factory doesn't verify changes yet (red-green is rollout step 4), so a person reviews each one.
+   * Commits the run's changes to a new branch and opens a draft PR. Always a draft, whatever
+   * red-green found: it can't tell whether the red test reproduces the issue, so a person reviews each one.
    * Returns false, with the reason in pr_error, when it couldn't; no changes isn't a failure.
    */
   private async openPullRequest(
@@ -542,7 +549,8 @@ export class TaskCoordinator extends DurableObject<Env> {
       `Fixes #${issue.number}`,
       "",
       `Gantry wrote this change after the issue was labeled \`${this.env.GANTRY_TRIGGER_LABEL || "ready-for-agent"}\`.`,
-      "**It's a draft because nothing has verified it yet:** Gantry doesn't run red-green checks of its own yet, so review it as you would a stranger's PR.",
+      "",
+      ...describeRedGreen(telemetry.redGreen),
       "",
       "| | |",
       "|---|---|",
@@ -550,7 +558,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       `| Base commit | ${telemetry.commitSha} |`,
       `| Model | \`${telemetry.model}\` (effort ${telemetry.effort}) |`,
       `| Agent config | ${telemetry.agentConfigVersion} (\`${telemetry.agentConfigHash}\`) |`,
-      `| Verification | ${telemetry.verification} |`,
+      `| Verification | red-green ${telemetry.redGreen.result} |`,
       `| Cost | ${cost} |`,
       "",
       "Files changed:",

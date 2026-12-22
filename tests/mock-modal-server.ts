@@ -19,6 +19,12 @@ export interface MockSession {
   createdAt: number;
 }
 
+export interface MockCommandResult {
+  exit_code: number;
+  stdout?: string;
+  stderr?: string;
+}
+
 export interface MockRequestLog {
   endpoint: string;
   body: Record<string, any>;
@@ -32,8 +38,11 @@ export class MockModalServer {
   public sessions: Map<string, MockSession> = new Map();
   /** repo_url -> files in that repo's checkout (e.g. ".gantry.yml"). Unknown paths read as 404. */
   public repoFiles: Map<string, Record<string, string>> = new Map();
-  /** Exact command -> result, to simulate failing setup or test commands. */
-  public commandResults: Map<string, { exit_code: number; stdout?: string; stderr?: string }> = new Map();
+  /**
+   * Exact command -> result, to simulate failing setup or test commands. A function gets the session,
+   * so a test command can pass or fail on the files as they are when it runs.
+   */
+  public commandResults: Map<string, MockCommandResult | ((session: MockSession) => MockCommandResult)> = new Map();
   /** Make /session/lock-network fail, like the real service when Modal refuses the new policy. */
   public failLockNetwork = false;
   public requests: MockRequestLog[] = [];
@@ -108,7 +117,8 @@ export class MockModalServer {
             let stderr = "";
             let exitCode = 0;
 
-            const canned = this.commandResults.get(command);
+            const entry = this.commandResults.get(command);
+            const canned = typeof entry === "function" ? session && entry(session) : entry;
             if (canned) {
               exitCode = canned.exit_code;
               stdout = canned.stdout ?? "";
