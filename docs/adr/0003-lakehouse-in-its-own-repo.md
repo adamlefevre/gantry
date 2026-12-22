@@ -16,6 +16,7 @@ ADR 0001 turned the harness into a factory for any GitHub repo. After that, the 
 - The coupling is a versioned data contract, `docs/telemetry.md`, owned by the factory.
 - gantry-lakehouse is the factory's first target repo (ADR 0001, decision 5), and has a `.gantry.yml`. A factory that opens PRs against a separate repo proves "any repo" better than one working on itself.
 - The sandbox image drops `duckdb` and `boto3`. Target repos install what they need through `.gantry.yml` `setup:`.
+  - Exception (2026-12): the image holds DuckDB's `httpfs` extension, not the package. Tests run with the network locked and setup can't reach `extensions.duckdb.org`, so the target repo's DuckDB pin and `DUCKDB_VERSION` in `service.py` must match.
 
 ## Consequences
 

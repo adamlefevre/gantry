@@ -14,6 +14,18 @@ WEB_LABEL = "sandbox-service"
 # Modal's 300-second default and cut off 600-second setup and test commands.
 ENDPOINT_TIMEOUT_SECONDS = 960
 
+# DuckDB's httpfs extension, installed while the image is built. Target repos run their tests
+# after the network is locked, and setup can't reach extensions.duckdb.org either. DuckDB keeps
+# extensions per version (~/.duckdb/extensions/v<version>/), so this must equal the version the
+# target repo's setup installs (gantry-lakehouse pins it in requirements.txt). The duckdb
+# package is only used to fetch the extension and doesn't stay in the image (ADR 0003).
+DUCKDB_VERSION = "2.0.1"
+INSTALL_HTTPFS = [
+    f"pip install --no-deps --target /tmp/duckdb duckdb=={DUCKDB_VERSION}",
+    "PYTHONPATH=/tmp/duckdb python -c \"import duckdb; duckdb.connect().execute('INSTALL httpfs; LOAD httpfs')\"",
+    "rm -rf /tmp/duckdb",
+]
+
 sandbox_image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("git")
@@ -21,6 +33,7 @@ sandbox_image = (
         "pytest>=8.0.0",
         "ruff>=0.4.0",
     )
+    .run_commands(*INSTALL_HTTPFS)
 )
 
 # The target repo is checked out here, and every command runs from here.

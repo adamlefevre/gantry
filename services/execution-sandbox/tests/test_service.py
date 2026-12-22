@@ -26,6 +26,13 @@ def test_endpoint_takes_concurrent_requests():
 # ── Auth ─────────────────────────────────────────────────────────
 
 
+def test_image_preinstalls_httpfs_for_the_pinned_duckdb():
+    # Tests run with the network locked, so the extension has to be in the image.
+    commands = service.sandbox_image.commands
+    assert f"duckdb=={service.DUCKDB_VERSION}" in commands[0]
+    assert "INSTALL httpfs" in commands[1]
+
+
 def test_rejects_missing_token(client):
     assert client.post("/session/create", json={}).status_code == 401
 

@@ -120,6 +120,9 @@ class FakeOutboundPolicy:
 
 
 class FakeImage:
+    def __init__(self):
+        self.commands = []
+
     @staticmethod
     def debian_slim(*args, **kwargs):
         return FakeImage()
@@ -128,6 +131,10 @@ class FakeImage:
         return self
 
     def pip_install(self, *args, **kwargs):
+        return self
+
+    def run_commands(self, *commands, **kwargs):
+        self.commands.extend(commands)
         return self
 
 
