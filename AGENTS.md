@@ -20,6 +20,7 @@ gantry/
 │       │   ├── webhook.ts         # GitHub App webhook: a labeled issue starts a task (ADR 0007)
 │       │   ├── githubApp.ts       # App JWT and narrow installation tokens
 │       │   ├── redGreen.ts        # Red-green: confirms the red test, then checks the fix
+│       │   ├── issueReport.ts     # Red-green failed: comments on the issue and relabels it
 │       │   ├── pullRequest.ts     # Commits the agent's changes and opens a draft PR
 │       │   ├── TaskCoordinator.ts # Durable Object: task state (SQLite), WebSockets, telemetry
 │       │   ├── agentConfig.ts     # Loads and validates agent-config.json (ADR 0006)

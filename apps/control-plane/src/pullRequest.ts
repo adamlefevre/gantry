@@ -102,7 +102,10 @@ function fenced(text: string): string[] {
   return [`${fence}text`, text, fence];
 }
 
-/** The PR body's verification section. The reason and the command can hold text the agent wrote. */
+/**
+ * What red-green found: a section of the PR body, or of the issue comment when it failed (a failed
+ * check opens no PR). The reason and the command can hold text the agent wrote.
+ */
 export function describeRedGreen(r: RedGreenReport): string[] {
   const draft = "It's a draft: review it as you would a stranger's PR.";
   if (r.result === "unverified") {
@@ -113,7 +116,10 @@ export function describeRedGreen(r: RedGreenReport): string[] {
     r.result === "passed"
       ? `**Red-green passed.** The new test fails on the base commit. With this change, it and the full test command pass (${retries}). ` +
         `Gantry can't tell whether the test really reproduces the issue. ${draft}`
-      : `**Red-green failed.** The new test fails on the base commit, but this change doesn't pass: ${r.reason} (${retries}). ${draft}`;
+      : r.redTestCommand !== null
+        ? `**Red-green failed.** The new test fails on the base commit, but the change doesn't pass: ${r.reason} (${retries}).`
+        : "**Red-green failed.** Gantry has no test that shows the change works:";
+  if (r.redTestCommand === null) return [headline, "", ...fenced(r.reason ?? "unknown")];
   const lines = [headline, "", `Red test (exit ${r.redExitCode} on the base commit):`, "", ...fenced([r.redTestCommand, ...r.redTestFiles].join("\n"))];
   if (r.redTestModified) lines.push("", "The agent changed the red test after submitting it. Gantry put the submitted version back.");
   return lines;

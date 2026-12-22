@@ -39,7 +39,7 @@ The factory's only link to the lakehouse ([gantry-lakehouse](https://github.com/
 
 | Field | Type | Notes |
 |---|---|---|
-| `result` | `"passed"` \| `"failed"` \| `"unverified"` | `passed`: the red test failed on `commitSha`, then it and `testCommand` passed on `patch`. `failed`: the red test was confirmed, but the final change didn't pass. `unverified`: nothing to check against; `reason` says why. |
+| `result` | `"passed"` \| `"failed"` \| `"unverified"` | `passed`: the red test failed on `commitSha`, then it and `testCommand` passed on `patch`. `failed`: the final change didn't pass, or the issue is labeled `bug` and no red test was confirmed (then `redTestCommand` is null). `unverified`: nothing to check against; `reason` says why. |
 | `reason` | string \| null | Why the result isn't `passed`. Can hold text the agent wrote. |
 | `redTestCommand` | string \| null | The agent's command for the red test, cut at 500 characters. Null if none was confirmed. |
 | `redTestFiles` | string[] | The red test's files, as the agent submitted them. |

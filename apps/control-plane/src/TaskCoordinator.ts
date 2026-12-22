@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { runAgentLoop, type AgentTelemetry } from "./agent";
-import { TaskInputError } from "./github";
+import { isBug, TaskInputError } from "./github";
+import { handIssueToHuman, HUMAN_LABEL } from "./issueReport";
 import { resolveTaskInput, type TaskInput, type TaskStartBody } from "./taskInput";
 import { parseAllowlist } from "./repoPolicy";
 import type { Verification } from "./gantryConfig";
@@ -116,6 +117,8 @@ interface PullRequestPlan {
 
 /** Installation permissions per use: fetching the issue reads only; opening the PR writes code and PRs. */
 const READ_ISSUE_PERMISSIONS = { issues: "read", metadata: "read" } as const;
+/** Asked for only when red-green failed, so an App without it still opens PRs. */
+const REPORT_ISSUE_PERMISSIONS = { issues: "write", metadata: "read" } as const;
 const OPEN_PR_PERMISSIONS = { contents: "write", pull_requests: "write", metadata: "read" } as const;
 /** A failed run's error is kept on its row up to this length (setup errors carry stderr). */
 const MAX_ERROR_CHARS = 4000;
@@ -404,6 +407,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         repo,
         startedAt,
         collectChanges: pr !== undefined,
+        testRequired: input.issue ? isBug(input.issue.labels) : false,
         onChanges: (c) => {
           changes = c;
         },
@@ -504,7 +508,8 @@ export class TaskCoordinator extends DurableObject<Env> {
   /**
    * Commits the run's changes to a new branch and opens a draft PR. Always a draft, whatever
    * red-green found: it can't tell whether the red test reproduces the issue, so a person reviews each one.
-   * Returns false, with the reason in pr_error, when it couldn't; no changes isn't a failure.
+   * A failed red-green check opens no PR: the issue gets a comment and the ready-for-human label.
+   * Returns false, with the reason in pr_error, when there's no PR for a reason like these; no changes isn't a failure.
    */
   private async openPullRequest(
     taskId: string,
@@ -525,6 +530,15 @@ export class TaskCoordinator extends DurableObject<Env> {
       return false;
     };
 
+    if (telemetry.redGreen.result === "failed") {
+      const reason = `no PR opened: red-green failed: ${telemetry.redGreen.reason}`;
+      try {
+        await this.reportFailedCheck(taskId, input, pr, telemetry);
+        return fail(reason);
+      } catch (e) {
+        return fail(`${reason}; and Gantry couldn't update the issue: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     if (!changes) return fail("the run didn't report its changes");
     if (changes.problems.length > 0) {
       return fail(`no PR opened: ${changes.problems.slice(0, 10).join("; ")}`);
@@ -588,6 +602,31 @@ export class TaskCoordinator extends DurableObject<Env> {
     } catch (e) {
       return fail(`no PR opened: ${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+
+  /** Red-green failed: says why on the issue and hands it to a person, in place of a PR. */
+  private async reportFailedCheck(taskId: string, input: TaskInput, pr: PullRequestPlan, telemetry: AgentTelemetry): Promise<void> {
+    const creds = this.appCredentials();
+    if (!creds || !input.issue) throw new Error("the GitHub App isn't configured");
+    const triggerLabel = this.env.GANTRY_TRIGGER_LABEL || "ready-for-agent";
+    const comment = [
+      "Gantry worked on this issue but opened no PR, because its change failed the check.",
+      "",
+      ...describeRedGreen(telemetry.redGreen),
+      "",
+      `Task \`${taskId}\`, base commit ${telemetry.commitSha}. The patch is in the task's telemetry record.`,
+      `The issue is now labeled \`${HUMAN_LABEL}\`. To have Gantry try again, add \`${triggerLabel}\` back.`,
+    ].join("\n");
+    const token = await createInstallationToken(creds, pr.installationId, pr.repo, REPORT_ISSUE_PERMISSIONS);
+    await handIssueToHuman({
+      apiUrl: this.env.GITHUB_API_URL,
+      token,
+      owner: pr.owner,
+      repo: pr.repo,
+      issue: input.issue.number,
+      triggerLabel,
+      comment: noMentions(comment),
+    });
   }
 
   private broadcast(message: object): void {

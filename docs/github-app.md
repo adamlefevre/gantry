@@ -24,7 +24,7 @@ On GitHub: your profile picture > **Settings > Developer settings > GitHub Apps 
 |---|---|---|
 | Contents | Read and write | Create the branch and the commit |
 | Pull requests | Read and write | Open the draft PR |
-| Issues | Read-only | Read the labeled issue |
+| Issues | Read and write | Read the labeled issue; comment on it and relabel it when a change fails its check |
 | Metadata | Read-only | Required by GitHub; it's set already |
 
 Leave **Workflows** at No access: Gantry refuses to change `.github/workflows/`, and without it GitHub would refuse anyway. Organization and account permissions all stay at No access.
@@ -39,6 +39,8 @@ Press **Create GitHub App**. Then, on the App's page:
 2. Under **Private keys**, press **Generate a private key**. Your browser downloads a `.pem` file. Keep it somewhere safe and don't commit it; it's the App's password.
 
 GitHub sends a `ping` as soon as the App is created. It fails until step 4, which is expected.
+
+**If you created the App when Issues was read-only:** change it under the App's **Permissions & events**, then accept the new permission on the installation (**Settings > Applications > Installed GitHub Apps**). Until then everything else works, but a failed check can't update the issue, and `pr_error` says so.
 
 ## 2. Install it on gantry-lakehouse only (you)
 
@@ -84,8 +86,9 @@ curl -s -H "Authorization: Bearer $GANTRY_API_TOKEN" "$GANTRY_URL/api/tasks/gh-a
 ## How it behaves
 
 - **Every PR is a draft,** whatever the red-green result at the top of its body says. `passed` means a new test failed before the change and passes after it, along with the full test command; Gantry can't tell whether that test reproduces the issue. Review it as you would a stranger's.
-- **A PR can say red-green failed.** Gantry still opens it, so the attempt isn't lost.
-- **To try again,** remove the label and add it back. Each run gets its own branch and PR; Gantry never moves a branch that already exists. Close the old PR yourself.
+- **No PR when red-green failed.** Gantry comments on the issue with the reason, adds `ready-for-human` and removes the trigger label. The task is FAILED and `pr_error` has the reason. The patch stays in the task's telemetry record.
+- **An issue labeled `bug` needs a red test.** The agent can't say no test applies; without a confirmed one, the check fails as above. This needs a `test:` in `.gantry.yml`: without one, every run is an unverified draft.
+- **To try again,** remove the label if it's still there and add it back. Each run gets its own branch and PR; Gantry never moves a branch that already exists. Close the old PR yourself.
 - **The same delivery twice** (GitHub's Redeliver button) starts nothing new, and neither does a label event that arrives while the issue's task is running. A delivery whose start failed (say, the App wasn't installed yet) does run when you redeliver it.
 - **No PR, task FAILED:** `pr_error` lists what Gantry wouldn't commit. It refuses symlinks, binary files, files over 1 MiB, non-UTF-8 text, workflow files and anything in `.git/`, rather than leave part of the change out.
 - **No PR, task FAILED, `pr_error` empty:** the run stopped before it got to the PR. `error` says why.

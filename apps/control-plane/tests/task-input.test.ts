@@ -31,7 +31,7 @@ describe("issueToPrompt", () => {
     owner: "octo", repo: "widgets", number: 5,
     title: "Crash on empty input", body: "Steps: run `widgets ''`",
     url: "https://github.com/octo/widgets/issues/5", repoUrl: "https://github.com/octo/widgets",
-    updatedAt: null,
+    updatedAt: null, labels: [],
   };
 
   it("fences the issue text and names the issue", () => {

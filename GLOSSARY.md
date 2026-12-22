@@ -23,7 +23,7 @@ The `test:` command. The agent can run it through the `runTests` tool, and the f
 
 **Verification**
 Whether, and how, a run's result is checked by the factory rather than by the agent:
-- `unverified`: there was nothing to check the change against. The repo has no test command, the agent said no test applies, or no red test was confirmed.
+- `unverified`: there was nothing to check the change against. The repo has no test command, the agent said no test applies, or no red test was confirmed. An issue labeled `bug` in a repo with a test command fails instead of ending `unverified`.
 - `pending`: the factory could check the change. The outcome is the **red-green result**, not this field, which telemetry v1 fixes to these two values.
 - Avoid "verified" to mean "the agent said tests pass". The agent doesn't grade itself.
 
@@ -34,10 +34,10 @@ A test the agent writes before it changes anything else, and submits with `submi
 What the factory runs when the agent stops: it puts the red test's files back as submitted, then the red test and the full test command must both pass. A failure goes back to the agent at most twice.
 
 **Red-green result**
-`passed`, `failed` or `unverified`, with a reason: what the factory found, recorded on the task row, in telemetry and in the PR body.
+`passed`, `failed` or `unverified`, with a reason: what the factory found, recorded on the task row, in telemetry and in the PR body. `failed` opens no PR: the issue gets a comment and the `ready-for-human` label.
 
 **Trigger label**
 The issue label that starts a task through the GitHub App's webhook: `ready-for-agent` by default (`GANTRY_TRIGGER_LABEL`). Whoever may label issues in the repo may start a run. See ADR 0007.
 
 **Draft PR**
-What a run started by the trigger label ends in when the agent changed something: a branch `gantry/issue-<n>-<time>` and a draft pull request that gives the red-green result. Every PR is a draft, `passed` or not.
+What a run started by the trigger label ends in when the agent changed something and red-green didn't fail: a branch `gantry/issue-<n>-<time>` and a draft pull request that gives the red-green result. Every PR is a draft, `passed` or not.

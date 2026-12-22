@@ -20,6 +20,8 @@ export interface ResolvedIssue extends IssueRef {
   repoUrl: string;
   /** GitHub's `updated_at`: changes when the issue is edited. */
   updatedAt: string | null;
+  /** Label names, as written on GitHub. */
+  labels: string[];
 }
 
 export interface GitHubClientOptions {
@@ -104,6 +106,7 @@ export async function fetchIssue(ref: IssueRef, opts: GitHubClientOptions = {}):
     body?: unknown;
     html_url?: unknown;
     updated_at?: unknown;
+    labels?: unknown;
     pull_request?: unknown;
   };
   if (data.pull_request) {
@@ -117,7 +120,16 @@ export async function fetchIssue(ref: IssueRef, opts: GitHubClientOptions = {}):
     url: typeof data.html_url === "string" ? data.html_url : `https://github.com/${ref.owner}/${ref.repo}/issues/${ref.number}`,
     repoUrl: `https://github.com/${ref.owner}/${ref.repo}`,
     updatedAt: typeof data.updated_at === "string" ? data.updated_at : null,
+    // GitHub sends each label as an object; the API schema also allows a bare string.
+    labels: (Array.isArray(data.labels) ? data.labels : [])
+      .map((l: any) => (typeof l === "string" ? l : l?.name))
+      .filter((name): name is string => typeof name === "string"),
   };
+}
+
+/** A bug fix must be proven by a red test, so `noTestApplicable` isn't open to it (issue #37). */
+export function isBug(labels: string[]): boolean {
+  return labels.some((l) => l.toLowerCase() === "bug");
 }
 
 /**

@@ -27,7 +27,7 @@ const MAX_FEEDBACK_CHARS = 4000;
 export interface RedGreenReport {
   /**
    * `passed`: the red test failed on the original code, then it and the full test command passed.
-   * `failed`: the red test was confirmed, but the final change didn't pass.
+   * `failed`: a red test was confirmed but the final change didn't pass, or `testRequired` and none was confirmed.
    * `unverified`: there was nothing to check the change against; `reason` says why.
    */
   result: "passed" | "failed" | "unverified";
@@ -55,6 +55,8 @@ export interface CheckResult {
 export interface RedGreenOptions {
   /** The repo's `test:` command. */
   suiteCommand: string;
+  /** The issue is a bug: no red test means `failed`, not `unverified`, and noTestApplicable is refused. */
+  testRequired?: boolean;
   /** The commit the sandbox checked out: the "original code". */
   baseCommit: string | null;
   exec: (command: string) => Promise<CheckResult>;
@@ -95,9 +97,11 @@ export class RedGreen {
   private snapshot = new Map<string, string>();
   /** The submitted command in full; the report holds a clipped copy. */
   private redCommand = "";
-  private state: RedGreenReport = unverifiedReport("the run ended before a red test was confirmed");
+  private state: RedGreenReport;
 
-  constructor(private readonly opts: RedGreenOptions) {}
+  constructor(private readonly opts: RedGreenOptions) {
+    this.state = this.noRedReport("the run ended before a red test was confirmed");
+  }
 
   get report(): RedGreenReport {
     return this.state;
@@ -142,6 +146,12 @@ export class RedGreen {
   /** The noTestApplicable tool. */
   noTestApplicable(reason: string): Record<string, unknown> {
     if (this.phase === "fix") return { error: "A red test is already confirmed, so a test does apply. Fix the code." };
+    if (this.opts.testRequired) {
+      return {
+        error: "This issue is labeled `bug`, so the fix needs a test that fails on the original code.",
+        next: this.phase === "red" ? "Write one and call submitRedTest." : "No tries are left, so no PR will be opened. Stop."
+      };
+    }
     if (this.phase === "red") this.giveUp(`the agent said no test applies: ${reason}`);
     return { accepted: true, next: "Make the change, then stop. The PR will be marked unverified." };
   }
@@ -160,7 +170,9 @@ export class RedGreen {
       }
       return (
         "You stopped without a red test. Call submitRedTest with a test that fails on the original code, " +
-        "or noTestApplicable if no test can cover this change."
+        (this.opts.testRequired
+          ? "which this issue needs because it is labeled `bug`."
+          : "or noTestApplicable if no test can cover this change.")
       );
     }
 
@@ -199,7 +211,14 @@ export class RedGreen {
 
   private giveUp(reason: string): void {
     this.phase = "done";
-    this.state = unverifiedReport(reason);
+    this.state = this.noRedReport(reason);
+  }
+
+  private noRedReport(reason: string): RedGreenReport {
+    const report = unverifiedReport(reason);
+    return this.opts.testRequired
+      ? { ...report, result: "failed", reason: clip(`the issue is labeled bug, which needs a red test, but ${reason}`) }
+      : report;
   }
 
   private refuseRed(reason: string): Record<string, unknown> {
@@ -207,10 +226,12 @@ export class RedGreen {
       this.giveUp(`no red test was confirmed; the last one was refused because ${reason}`);
       return {
         error: `Refused: ${reason}.`,
-        next: "No tries are left. Fix the issue as well as you can, then stop. The PR will be marked unverified."
+        next: this.opts.testRequired
+          ? "No tries are left, so no PR will be opened. Stop."
+          : "No tries are left. Fix the issue as well as you can, then stop. The PR will be marked unverified."
       };
     }
-    return { error: `Refused: ${reason}.`, next: "Put that right and call submitRedTest again, or call noTestApplicable." };
+    return { error: `Refused: ${reason}.`, next: `Put that right and call submitRedTest again${this.opts.testRequired ? "" : ", or call noTestApplicable"}.` };
   }
 
   /** Checks that only `files` differ from the original code, and keeps their content. Returns what's wrong, if anything. */

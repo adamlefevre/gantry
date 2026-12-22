@@ -109,6 +109,8 @@ export interface AgentLoopOptions {
   taskId: string;
   /** Repo the sandbox clones before the agent starts. */
   repo?: RepoTarget;
+  /** The task is a bug fix, so it can't end without a red test (src/redGreen.ts). */
+  testRequired?: boolean;
   onStep: (step: StepAudit) => void;
   onChunk: (chunk: string) => void;
   /**
@@ -390,6 +392,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
     if (config.test && agentConfig.tools.submitRedTest) {
       const verifier = new RedGreen({
         suiteCommand: config.test,
+        testRequired: options.testRequired,
         baseCommit: commitSha,
         exec,
         runCheck: async (name, command) => {
