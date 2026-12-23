@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { runAgentLoop, type AgentTelemetry } from "./agent";
+import { AgentRunError, runAgentLoop, type AgentTelemetry } from "./agent";
 import { isBug, TaskInputError } from "./github";
 import { handIssueToHuman, HUMAN_LABEL } from "./issueReport";
 import { resolveTaskInput, type TaskInput, type TaskStartBody } from "./taskInput";
@@ -461,6 +461,8 @@ export class TaskCoordinator extends DurableObject<Env> {
       }
     } catch (err: any) {
       finalStatus = "FAILED";
+      // A run that threw still has a record: its tokens, steps and patch so far, and the error.
+      if (err instanceof AgentRunError) telemetryData = err.telemetry;
       const message = err instanceof Error ? err.message : String(err);
       // Kept on the row, so /status says why the run stopped after the live stream is gone.
       runError = message.length > MAX_ERROR_CHARS ? `${message.slice(0, MAX_ERROR_CHARS)}…` : message;
@@ -468,7 +470,8 @@ export class TaskCoordinator extends DurableObject<Env> {
       this.broadcast({ type: "TASK_ERROR", taskId, error: message });
     } finally {
       const now = new Date().toISOString();
-      // A failed run has no telemetry, but its finish time and length still go on the row.
+      // A run that failed before the agent loop started (or in the factory itself) has no telemetry,
+      // but its finish time and length still go on the row.
       const completedAt = telemetryData?.completedAt ?? now;
       const durationMs = telemetryData?.durationMs ?? Date.parse(completedAt) - startedAt.getTime();
       this.sql.exec(

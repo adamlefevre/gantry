@@ -849,7 +849,7 @@ describe("Telemetry in R2", () => {
     });
   });
 
-  it("puts the finish time on a failed run's row, with no tokens or cost", async () => {
+  it("puts the finish time on a failed run's row, and no tokens when no model call succeeded", async () => {
     const marker = "[telemetry-cost-failed]";
     anthropicServer.script(marker, [{ status: 400 }]);
     const taskId = "telemetry-cost-failed";
@@ -859,8 +859,93 @@ describe("Telemetry in R2", () => {
     expect(task.started_at).toBeTruthy();
     expect(Date.parse(task.completed_at)).toBeGreaterThanOrEqual(Date.parse(task.started_at));
     expect(task.duration_ms).toBe(Date.parse(task.completed_at) - Date.parse(task.started_at));
-    expect(task.cost_usd).toBeNull();
-    expect(task.total_tokens).toBeNull();
+    expect(task.cost_usd).toBe(0);
+    expect(task.total_tokens).toBe(0);
+  });
+
+  it("writes a record for a run whose setup fails, with the error", async () => {
+    const repoUrl = "https://github.com/example/telemetry-setup-fails";
+    modalServer.repoFiles.set(repoUrl, { ".gantry.yml": "setup: make broken-deps\ntest: make test\n" });
+    modalServer.commandResults.set("make broken-deps", { exit_code: 2, stderr: "No rule to make target" });
+    const taskId = "telemetry-setup-fails";
+    await startTask(taskId, { prompt: "fix it", repoUrl });
+    expect((await waitForTask(taskId)).status).toBe("FAILED");
+
+    const record = await telemetryFor(taskId);
+    expect(record).toMatchObject({
+      taskId,
+      agentConfigVersion: agentConfigFile.version,
+      testCommand: "make test",
+      verification: "unverified",
+      totalTokens: 0,
+      stepsCount: 1,
+      patch: "",
+      error: { kind: "setup", message: expect.stringMatching(/^Setup command failed \(exit 2\): make broken-deps/) },
+    });
+    expect(record.redGreen).toMatchObject({ result: "unverified", reason: expect.stringMatching(/run failed/) });
+    expect(record.durationMs).toBe(Date.parse(record.completedAt) - Date.parse(record.startedAt));
+  });
+
+  it("writes a record with the sandbox error when the sandbox fails", async () => {
+    modalServer.failLockNetwork = true;
+    try {
+      const taskId = "telemetry-sandbox-fails";
+      await startTask(taskId, { prompt: "fix it", repoUrl: "https://github.com/example/telemetry" });
+      expect((await waitForTask(taskId)).status).toBe("FAILED");
+      const record = await telemetryFor(taskId);
+      expect(record.error).toMatchObject({ kind: "sandbox", message: expect.stringMatching(/lock-network/) });
+    } finally {
+      modalServer.failLockNetwork = false;
+    }
+  });
+
+  it("keeps the patch and tokens so far when a model call fails partway", async () => {
+    const marker = "[telemetry-model-fails]";
+    anthropicServer.script(marker, [
+      {
+        toolCalls: [{ name: "writeFile", args: { path: "notes.txt", content: "half done\n" } }],
+        usage: { input_tokens: 1000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      },
+      { status: 400 },
+    ]);
+    const taskId = "telemetry-model-fails";
+    await startTask(taskId, { prompt: `${marker} hello`, repoUrl: "https://github.com/example/telemetry" });
+    const task = await waitForTask(taskId);
+    expect(task.status).toBe("FAILED");
+
+    const record = await telemetryFor(taskId);
+    expect(record).toMatchObject({ totalTokens: 1200, stepsCount: 1, error: { kind: "model", message: expect.stringMatching(/400/) } });
+    expect(record.patch).toContain("+++ b/notes.txt");
+    expect(task).toMatchObject({ total_tokens: 1200, input_tokens: 1000, output_tokens: 200 });
+  });
+
+  it("records a refusal as a model error", async () => {
+    const marker = "[telemetry-refusal]";
+    anthropicServer.script(marker, [{ stopReason: "refusal" }]);
+    const taskId = "telemetry-refusal";
+    await startTask(taskId, { prompt: `${marker} hello`, repoUrl: "https://github.com/example/telemetry" });
+    expect((await waitForTask(taskId)).status).toBe("FAILED");
+    expect((await telemetryFor(taskId)).error).toMatchObject({ kind: "model", message: expect.stringMatching(/declined/) });
+  });
+
+  it("keeps the patch and record of a run that hits the token ceiling", async () => {
+    const marker = "[telemetry-token-cap]";
+    anthropicServer.script(marker, [
+      { toolCalls: [{ name: "writeFile", args: { path: "capped.txt", content: "so far\n" } }] },
+      {
+        toolCalls: [{ name: "runCommand", args: { command: "echo after-the-cap" } }],
+        usage: { input_tokens: agentConfigFile.budgets.maxTotalTokens, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      },
+    ]);
+    const taskId = "telemetry-token-cap";
+    await startTask(taskId, { prompt: `${marker} hello`, repoUrl: "https://github.com/example/telemetry" });
+    expect((await waitForTask(taskId)).status).toBe("RESOLVED");
+
+    const record = await telemetryFor(taskId);
+    expect(record.error).toBeUndefined();
+    expect(record.totalTokens).toBeGreaterThanOrEqual(agentConfigFile.budgets.maxTotalTokens);
+    expect(record.patch).toContain("+++ b/capped.txt");
+    expect(sessionFor(taskId)!.commands).not.toContain("echo after-the-cap");
   });
 
   it("getDiff uses the same command, so the model sees new files too", async () => {
