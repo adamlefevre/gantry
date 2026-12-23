@@ -55,6 +55,38 @@ function tail(s: string | undefined, max: number): string {
   return s.length > max ? `[...${s.length - max} chars truncated]\n` + s.slice(-max) : s;
 }
 
+/**
+ * Where a failed run broke, for its telemetry record. `setup`: the repo's .gantry.yml or a setup
+ * command. `sandbox`: the sandbox service. `model`: the model call failed or the model declined.
+ * `internal`: anything else, a bug in the factory itself.
+ */
+export type RunErrorKind = "setup" | "sandbox" | "model" | "internal";
+
+class SetupError extends Error {}
+class SandboxError extends Error {}
+class ModelError extends Error {}
+
+function errorKind(e: unknown): RunErrorKind {
+  if (e instanceof SetupError) return "setup";
+  if (e instanceof SandboxError) return "sandbox";
+  if (e instanceof ModelError || e instanceof Anthropic.APIError) return "model";
+  return "internal";
+}
+
+/** Error messages kept in a failed run's record; a setup failure carries the tail of its stderr. */
+const MAX_ERROR_CHARS = 4000;
+
+/**
+ * A run that threw. `telemetry` is its record so far: tokens, steps and the patch up to the
+ * failure, with `error` set. The message is the original error's.
+ */
+export class AgentRunError extends Error {
+  constructor(message: string, readonly telemetry: AgentTelemetry) {
+    super(message);
+    this.name = "AgentRunError";
+  }
+}
+
 export interface StepAudit {
   stepIndex: number;
   toolName: string;
@@ -96,6 +128,8 @@ export interface AgentTelemetry {
   startedAt: string;
   completedAt: string;
   durationMs: number;
+  /** Set only on a run that failed: where it broke and why. */
+  error?: { kind: RunErrorKind; message: string };
 }
 
 export interface RepoTarget {
@@ -161,23 +195,74 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
   const modelId = agentConfig.model;
   const effort = agentConfig.effort;
 
+  // What the run has done so far. A failed run's record is built from these too.
+  const meter = new UsageMeter();
+  let stepCounter = 0;
+  let commitSha: string | null = null;
+  let testCommand: string | null = null;
+
+  const record = (fields: Pick<AgentTelemetry, "patch" | "verification" | "redGreen" | "error">): AgentTelemetry => {
+    const completedAt = new Date();
+    return {
+      taskId,
+      model: modelId,
+      effort,
+      agentConfigVersion: resolved.version,
+      agentConfigHash: resolved.hash,
+      totalTokens: meter.totalTokens,
+      ...meter.tokens,
+      costUsd: meter.costUsd,
+      priceTableVersion: meter.priceTableVersion,
+      stepsCount: stepCounter,
+      patch: fields.patch,
+      commitSha,
+      verification: fields.verification,
+      redGreen: fields.redGreen,
+      testCommand,
+      startedAt: startedAt.toISOString(),
+      completedAt: completedAt.toISOString(),
+      durationMs: completedAt.getTime() - startedAt.getTime(),
+      ...(fields.error ? { error: fields.error } : {})
+    };
+  };
+
+  /** Wraps an error the run can't recover from with the run's record so far. */
+  const failed = (e: unknown, patch: string): AgentRunError => {
+    const message = e instanceof Error ? e.message : String(e);
+    const kind = errorKind(e);
+    return new AgentRunError(
+      message,
+      record({
+        patch,
+        verification: "unverified",
+        redGreen: unverifiedReport(`the run failed (${kind}) before the factory could check it`),
+        error: { kind, message: message.length > MAX_ERROR_CHARS ? `${message.slice(0, MAX_ERROR_CHARS)}…` : message }
+      })
+    );
+  };
+
   // 1. Initialize Modal Sandbox session
-  const initRes = await fetch(`${env.MODAL_SANDBOX_URL}/session/create`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${env.AGENT_SANDBOX_TOKEN}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({ taskId, repo_url: repo?.url, ref: repo?.ref })
-  });
+  let sessionId: string;
+  try {
+    const initRes = await fetch(`${env.MODAL_SANDBOX_URL}/session/create`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${env.AGENT_SANDBOX_TOKEN}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ taskId, repo_url: repo?.url, ref: repo?.ref })
+    });
 
-  if (!initRes.ok) {
-    throw new Error(`Failed to initialize Modal Sandbox: ${await initRes.text()}`);
+    if (!initRes.ok) {
+      throw new SandboxError(`Failed to initialize Modal Sandbox: ${await initRes.text()}`);
+    }
+
+    const initData = (await initRes.json()) as { sessionId?: string; sandbox_id?: string; commit?: string | null };
+    sessionId = initData.sessionId || initData.sandbox_id || "";
+    commitSha = typeof initData.commit === "string" ? initData.commit : null;
+  } catch (e) {
+    throw failed(e instanceof Error && !(e instanceof SandboxError) ? new SandboxError(e.message) : e, "");
   }
-
-  const initData = (await initRes.json()) as { sessionId?: string; sandbox_id?: string; commit?: string | null };
-  const sessionId = initData.sessionId || initData.sandbox_id || "";
-  const commitSha = typeof initData.commit === "string" ? initData.commit : null;
   options.onSession?.({ sandboxId: sessionId, commit: commitSha });
 
   const callSandbox = async (endpoint: string, payload: Record<string, unknown>) => {
@@ -190,7 +275,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
       body: JSON.stringify({ sessionId, sandbox_id: sessionId, ...payload })
     });
     if (!res.ok) {
-      throw new Error(`Sandbox API error [${endpoint}]: ${await res.text()}`);
+      throw new SandboxError(`Sandbox API error [${endpoint}]: ${await res.text()}`);
     }
     return res.json();
   };
@@ -206,7 +291,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
       body: JSON.stringify({ sessionId, sandbox_id: sessionId, path })
     });
     if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`Sandbox API error [/file/read]: ${await res.text()}`);
+    if (!res.ok) throw new SandboxError(`Sandbox API error [/file/read]: ${await res.text()}`);
     const data = (await res.json()) as { content?: string; truncated?: boolean };
     return { content: data.content ?? "", truncated: data.truncated === true };
   };
@@ -237,11 +322,21 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
     return output;
   };
 
-  let stepCounter = 0;
+  // The patch, set once the changes are captured. With red-green on, this is what the last check ran against.
+  let patch: string | null = null;
+  /** Set when the agent loop starts; before that the agent can't have changed anything. */
+  let agentStarted = false;
 
   try {
     // 2. Read .gantry.yml (only a cloned repo has one) and run its setup commands.
-    const config = parseGantryConfig(repo ? await readOptionalFile(GANTRY_CONFIG_PATH) : null);
+    const gantryYml = repo ? await readOptionalFile(GANTRY_CONFIG_PATH) : null;
+    let config: GantryConfig;
+    try {
+      config = parseGantryConfig(gantryYml);
+    } catch (e) {
+      throw new SetupError(e instanceof Error ? e.message : String(e));
+    }
+    testCommand = config.test ?? null;
     const verification = verificationFor(config);
     onConfig?.(config, verification);
 
@@ -257,7 +352,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
         output: { exit_code: data.exit_code, stdout: tail(data.stdout, budgets.maxCommandOutputChars), stderr: tail(data.stderr, budgets.maxCommandOutputChars) }
       });
       if (data.exit_code !== 0) {
-        throw new Error(`Setup command failed (exit ${data.exit_code}): ${command}\n${tail(data.stderr, 2000)}`);
+        throw new SetupError(`Setup command failed (exit ${data.exit_code}): ${command}\n${tail(data.stderr, 2000)}`);
       }
     }
 
@@ -483,8 +578,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
       t.definition.description = fillTemplate(agentConfig.tools[t.definition.name as keyof AgentConfig["tools"]]!, descriptionValues);
     }
 
-    // The patch, and the changed files for a PR. With red-green on, this is what the last check ran against.
-    let patch: string | null = null;
+    // The patch, and the changed files for a PR.
     const captureChanges = async () => {
       patch = ((await callSandbox("/exec", { command: DIFF_COMMAND })) as { stdout: string }).stdout || "";
       if (!options.collectChanges) return;
@@ -519,7 +613,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
     const system = buildSystemPrompt({ repo, testCommand: config.test }, agentConfig);
     const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: prompt }];
     const useFallbacks = FALLBACK_MODELS.has(modelId);
-    const meter = new UsageMeter();
+    agentStarted = true;
 
     for (let turn = 0; turn < budgets.maxTurns; turn++) {
       const response = await client.beta.messages.create({
@@ -539,7 +633,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
 
       if (response.stop_reason === "refusal") {
         const category = response.stop_details?.category ?? "unspecified";
-        throw new Error(`The model declined to continue (refusal category: ${category}).`);
+        throw new ModelError(`The model declined to continue (refusal category: ${category}).`);
       }
       // The token budget is spent: keep what the agent has done and stop, as at the turn budget.
       if (budgets.maxTotalTokens !== null && meter.totalTokens >= budgets.maxTotalTokens) break;
@@ -571,28 +665,23 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
     // A run that hit its budget gets its check here.
     const report = redGreen ? await redGreen.finish() : unverifiedReport(redGreenOff);
     if (patch === null) await captureChanges();
-    const completedAt = new Date();
 
-    return {
-      taskId,
-      model: modelId,
-      effort,
-      agentConfigVersion: resolved.version,
-      agentConfigHash: resolved.hash,
-      totalTokens: meter.totalTokens,
-      ...meter.tokens,
-      costUsd: meter.costUsd,
-      priceTableVersion: meter.priceTableVersion,
-      stepsCount: stepCounter,
+    return record({
       patch: patch ?? "",
-      commitSha,
       verification: report.result === "unverified" ? "unverified" : verification,
-      redGreen: report,
-      testCommand: config.test ?? null,
-      startedAt: startedAt.toISOString(),
-      completedAt: completedAt.toISOString(),
-      durationMs: completedAt.getTime() - startedAt.getTime()
-    };
+      redGreen: report
+    });
+  } catch (e) {
+    // Keep what the agent changed before the failure, if the sandbox can still say.
+    let patchSoFar = patch ?? "";
+    if (patch === null && agentStarted) {
+      try {
+        patchSoFar = ((await callSandbox("/exec", { command: DIFF_COMMAND })) as { stdout: string }).stdout || "";
+      } catch {
+        // The sandbox is gone or broken; the record goes without the patch.
+      }
+    }
+    throw failed(e, patchSoFar);
   } finally {
     // Guarantees sandbox container teardown
     await fetch(`${env.MODAL_SANDBOX_URL}/session/terminate`, {

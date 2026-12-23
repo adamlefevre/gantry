@@ -7,7 +7,7 @@ The factory's only link to the lakehouse ([gantry-lakehouse](https://github.com/
 - Bucket: the `GANTRY_BUCKET` R2 binding (`bucket_name` in `apps/control-plane/wrangler.jsonc`, `gantry` by default). The lakehouse's `R2_BUCKET_NAME` must point at the same bucket.
 - Key: `telemetry/year=YYYY/month=MM/<taskId>.json`. Year and month are UTC, taken from when the task finished. One object per task, so a re-run of the same task ID overwrites it.
 - Object metadata: `taskId`, `status` (the task's final status).
-- Written by `TaskCoordinator` in the `finally` of the task run, only when the agent loop returned telemetry. A write failure is logged and doesn't fail the task.
+- Written by `TaskCoordinator` in the `finally` of the task run, for a run that finished and for one that failed once its agent config was resolved (`error` is then set). Before that change, only runs that finished had a record. A write failure is logged and doesn't fail the task.
 
 ## Record (JSON, `AgentTelemetry` in `apps/control-plane/src/agent.ts`)
 
@@ -34,6 +34,14 @@ The factory's only link to the lakehouse ([gantry-lakehouse](https://github.com/
 | `startedAt` | string | ISO-8601 UTC: when the task's `/start` was accepted. Added with the cost fields; older records lack it. |
 | `completedAt` | string | ISO-8601 UTC |
 | `durationMs` | number | `completedAt` minus `startedAt`: setup, the agent loop and the final diff. |
+| `error` | object | Set only on a run that failed: `kind` and `message`, below. Absent on a run that finished. Optional: older records lack it. |
+
+`error` (a failed run). The record's other fields are what the run had when it failed: tokens and steps so far, `patch` so far (empty if the agent loop hadn't started or the sandbox couldn't produce it), `verification` `"unverified"` and a `redGreen` with result `unverified`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `kind` | `"setup"` \| `"sandbox"` \| `"model"` \| `"internal"` | `setup`: an invalid `.gantry.yml` or a setup command that exited non-zero. `sandbox`: the sandbox service failed (create, exec, file, network lock). `model`: the model call failed or the model declined. `internal`: anything else, a bug in the factory. Hitting the turn or token budget isn't a failure: that run finishes with what it has and no `error`. |
+| `message` | string | The error, cut at 4,000 characters. A setup failure carries the tail of the command's stderr, which comes from the target repo. |
 
 `redGreen` (`RedGreenReport` in `apps/control-plane/src/redGreen.ts`):
 
