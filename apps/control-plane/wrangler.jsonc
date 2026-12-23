@@ -31,7 +31,7 @@
   "vars": {
     "MODAL_SANDBOX_URL": "https://<your-modal-workspace>--sandbox-service.modal.run",
     // Repos tasks may check out: comma-separated owner/name or owner/*. Empty refuses every repo task.
-    "GANTRY_ALLOWED_REPOS": "adamlefevre/gantry-lakehouse",
+    "GANTRY_ALLOWED_REPOS": "adamlefevre/gantry-lakehouse,adamlefevre/gantry",
     // The issue label that starts a task through the GitHub App's webhook.
     "GANTRY_TRIGGER_LABEL": "ready-for-agent"
   }
