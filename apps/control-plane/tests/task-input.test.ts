@@ -4,6 +4,7 @@ import { parseGantryConfig, verificationFor, GantryConfigError } from "../src/ga
 import { buildSystemPrompt } from "../src/agent";
 import { githubRepoFromUrl, isAllowed, parseAllowlist, validateRef } from "../src/repoPolicy";
 import { resolveTaskInput } from "../src/taskInput";
+import agentConfigFile from "../agent-config.json";
 
 describe("parseIssueRef", () => {
   it("accepts repo + number, repo + '#n', and an issue URL", () => {
@@ -92,6 +93,28 @@ describe("repo policy", () => {
     // The issue path refuses before any GitHub call (the API URL above goes nowhere).
     await expect(resolveTaskInput({ repo: "octo/widgets", issue: 1 }, github, [])).rejects.toMatchObject({ status: 403 });
     await expect(resolveTaskInput({ prompt: "x" }, github, [])).resolves.toEqual({ prompt: "x" });
+  });
+});
+
+describe("agentConfig in the start body", () => {
+  const github = { apiUrl: "http://127.0.0.1:9", token: undefined };
+
+  it("passes a valid candidate config through, and leaves it out when none is sent", async () => {
+    const candidate = { ...agentConfigFile, version: "candidate-1" };
+    await expect(resolveTaskInput({ prompt: "x", agentConfig: candidate }, github, [])).resolves.toEqual({
+      prompt: "x",
+      agentConfig: candidate,
+    });
+    await expect(resolveTaskInput({ prompt: "x", agentConfig: null }, github, [])).resolves.toEqual({ prompt: "x" });
+  });
+
+  it.each([
+    ["a string", "agent-config.json"],
+    ["a list", [agentConfigFile]],
+    ["an unknown key", { ...agentConfigFile, extra: 1 }],
+    ["no tools", { ...agentConfigFile, tools: {} }],
+  ])("refuses %s with a 400 before anything runs", async (_name, agentConfig) => {
+    await expect(resolveTaskInput({ prompt: "x", agentConfig }, github, [])).rejects.toMatchObject({ status: 400 });
   });
 });
 

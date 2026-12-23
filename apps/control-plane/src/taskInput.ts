@@ -2,12 +2,15 @@ import { fetchIssue, issueToPrompt, parseIssueRef, TaskInputError, type GitHubCl
 import type { RepoTarget } from "./agent";
 import { githubRepoFromUrl, requireAllowed, validateRef } from "./repoPolicy";
 import { sha256Hex } from "./instructionFiles";
+import { AgentConfigError, parseAgentConfig } from "./agentConfig";
 
 /**
  * Body of POST /api/tasks/:id/start. Two shapes:
  *   - issue task: `{repo: "owner/name", issue: 12}` or `{issue: "https://github.com/owner/name/issues/12"}`,
  *     plus optional `ref` and `prompt` (extra operator instructions).
  *   - prompt task: `{prompt, repoUrl?, ref?}`.
+ * Either may add `agentConfig`: a candidate config in the shape of agent-config.json, run instead
+ * of the deployed one for this task only (ADR 0006, replay). It's validated before anything starts.
  */
 export interface TaskStartBody {
   taskId?: string;
@@ -20,6 +23,8 @@ export interface TaskStartBody {
   repo?: string;
   /** Issue number, "#12", or a github.com issue URL. */
   issue?: number | string;
+  /** A whole agent config (agent-config.json's shape) for this run only. Omit to use the deployed one. */
+  agentConfig?: unknown;
 }
 
 export interface TaskInput {
@@ -27,6 +32,8 @@ export interface TaskInput {
   repo?: RepoTarget;
   /** The issue as it was read: `updatedAt` from GitHub, and a SHA-256 of its title and full body. */
   issue?: { number: number; title: string; url: string; updatedAt: string | null; sha256: string; labels: string[] };
+  /** The validated candidate config from the start body, if one was sent. */
+  agentConfig?: unknown;
 }
 
 /** `allowedRepos`: the parsed GANTRY_ALLOWED_REPOS (see repoPolicy.ts). */
@@ -43,6 +50,8 @@ export async function resolveTaskInput(
   if (body.prompt !== undefined && typeof body.prompt !== "string") {
     throw new TaskInputError(400, "prompt must be a string");
   }
+  const agentConfig = body.agentConfig === undefined || body.agentConfig === null ? undefined : checkAgentConfig(body.agentConfig);
+  const withConfig = (input: TaskInput): TaskInput => (agentConfig === undefined ? input : { ...input, agentConfig });
 
   if (body.issue !== undefined) {
     const issueRef = parseIssueRef(body.repo, body.issue);
@@ -52,7 +61,7 @@ export async function resolveTaskInput(
     if (body.repoUrl && body.repoUrl.replace(/(\.git)?\/?$/, "") !== issue.repoUrl) {
       throw new TaskInputError(400, "repoUrl does not match the issue's repo");
     }
-    return {
+    return withConfig({
       prompt: issueToPrompt(issue, body.prompt || undefined),
       repo: { url: issue.repoUrl, ref },
       issue: {
@@ -63,22 +72,36 @@ export async function resolveTaskInput(
         labels: issue.labels,
         sha256: await sha256Hex(`${issue.title}\n\n${issue.body}`),
       },
-    };
+    });
   }
 
   if (!body.prompt) {
     throw new TaskInputError(400, "provide either an issue ({repo, issue} or an issue URL) or a prompt");
   }
   if (body.repoUrl === undefined || body.repoUrl === "") {
-    return { prompt: body.prompt };
+    return withConfig({ prompt: body.prompt });
   }
   const target = typeof body.repoUrl === "string" ? githubRepoFromUrl(body.repoUrl) : null;
   if (!target) {
     throw new TaskInputError(400, "repoUrl must look like https://github.com/owner/name");
   }
   requireAllowed(allowedRepos, target.owner, target.repo);
-  return {
+  return withConfig({
     prompt: body.prompt,
     repo: { url: `https://github.com/${target.owner}/${target.repo}`, ref },
-  };
+  });
+}
+
+/** A candidate config is refused up front (400), so a bad one costs no sandbox and no model call. */
+function checkAgentConfig(raw: unknown): unknown {
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new TaskInputError(400, "agentConfig must be an object in the shape of agent-config.json");
+  }
+  try {
+    parseAgentConfig(raw);
+  } catch (e) {
+    if (e instanceof AgentConfigError) throw new TaskInputError(400, e.message.replace(/^agent-config\.json/, "agentConfig"));
+    throw e;
+  }
+  return raw;
 }

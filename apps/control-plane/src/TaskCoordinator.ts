@@ -408,6 +408,8 @@ export class TaskCoordinator extends DurableObject<Env> {
         startedAt,
         collectChanges: pr !== undefined,
         testRequired: input.issue ? isBug(input.issue.labels) : false,
+        // A candidate config from the start body (replay); undefined runs the deployed agent-config.json.
+        agentConfig: input.agentConfig,
         onChanges: (c) => {
           changes = c;
         },
