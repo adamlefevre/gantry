@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { Miniflare } from "miniflare";
 import esbuild from "esbuild";
+import { createHash } from "node:crypto";
 import { MockModalServer } from "./mock-modal-server";
 import { MockGitHubServer } from "./mock-github-server";
 import { MockAnthropicServer, toolResultsIn } from "./mock-anthropic-server";
@@ -780,6 +781,38 @@ describe("Telemetry in R2", () => {
     const record = await telemetryFor(taskId);
     expect(record).toMatchObject({ taskId, model: "claude-opus-5-5", verification: "unverified" });
     expect(record.patch).toContain("+++ b/tests/test_new.py");
+  });
+
+  it("records a SHA-256 of the repo's instruction files, and a new hash when one changes", async () => {
+    const repoUrl = "https://github.com/example/instructions";
+    const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+    const v1 = "# Agents\n\nRun `make test` before you finish.\n";
+    const v2 = "# Agents\n\nRun `make check` before you finish.\n";
+
+    modalServer.repoFiles.set(repoUrl, { "AGENTS.md": v1 });
+    await startTask("telemetry-instructions-1", { prompt: "hello", repoUrl });
+    expect((await waitForTask("telemetry-instructions-1")).status).toBe("RESOLVED");
+    const first = await telemetryFor("telemetry-instructions-1");
+    expect(first.instructionFiles).toEqual({ "AGENTS.md": sha256(v1) });
+
+    modalServer.repoFiles.set(repoUrl, { "AGENTS.md": v2, "CLAUDE.md": "@AGENTS.md\n" });
+    await startTask("telemetry-instructions-2", { prompt: "hello", repoUrl });
+    expect((await waitForTask("telemetry-instructions-2")).status).toBe("RESOLVED");
+    const second = await telemetryFor("telemetry-instructions-2");
+    expect(second.instructionFiles).toEqual({ "AGENTS.md": sha256(v2), "CLAUDE.md": sha256("@AGENTS.md\n") });
+    expect(second.instructionFiles["AGENTS.md"]).not.toBe(first.instructionFiles["AGENTS.md"]);
+    // Same config, different instructions: only instructionFiles tells the runs apart.
+    expect(second.agentConfigHash).toBe(first.agentConfigHash);
+  });
+
+  it("records an empty instructionFiles map for a repo with neither file, and with no repo", async () => {
+    await startTask("telemetry-instructions-none", { prompt: "hello", repoUrl: "https://github.com/example/no-instructions" });
+    expect((await waitForTask("telemetry-instructions-none")).status).toBe("RESOLVED");
+    expect((await telemetryFor("telemetry-instructions-none")).instructionFiles).toEqual({});
+
+    await startTask("telemetry-instructions-norepo", { prompt: "hello" });
+    expect((await waitForTask("telemetry-instructions-norepo")).status).toBe("RESOLVED");
+    expect((await telemetryFor("telemetry-instructions-norepo")).instructionFiles).toEqual({});
   });
 
   it("stamps the agent config's version and hash on the record and the task row", async () => {
