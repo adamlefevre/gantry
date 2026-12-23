@@ -1,6 +1,7 @@
 import { fetchIssue, issueToPrompt, parseIssueRef, TaskInputError, type GitHubClientOptions } from "./github";
 import type { RepoTarget } from "./agent";
 import { githubRepoFromUrl, requireAllowed, validateRef } from "./repoPolicy";
+import { sha256Hex } from "./instructionFiles";
 
 /**
  * Body of POST /api/tasks/:id/start. Two shapes:
@@ -26,11 +27,6 @@ export interface TaskInput {
   repo?: RepoTarget;
   /** The issue as it was read: `updatedAt` from GitHub, and a SHA-256 of its title and full body. */
   issue?: { number: number; title: string; url: string; updatedAt: string | null; sha256: string; labels: string[] };
-}
-
-async function sha256Hex(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** `allowedRepos`: the parsed GANTRY_ALLOWED_REPOS (see repoPolicy.ts). */

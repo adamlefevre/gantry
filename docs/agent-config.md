@@ -10,6 +10,8 @@
 
 `GANTRY_MODEL` and `GANTRY_EFFORT` override `model` and `effort` for every run without a code change. The hash includes them; the version doesn't.
 
+The hash covers Gantry's config only. The target repo's `AGENTS.md` and `CLAUDE.md`, which the system prompt tells the agent to read, are hashed separately into `instructionFiles` (`docs/telemetry.md`): compare both when two runs differ.
+
 ## Fields
 
 | Field | Meaning |

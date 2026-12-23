@@ -17,6 +17,7 @@ import {
   type ResolvedAgentConfig
 } from "./agentConfig";
 import { UsageMeter } from "./pricing";
+import { hashInstructionFiles, type InstructionFileHashes } from "./instructionFiles";
 import { prepareEditArguments } from "./tools/editMatching";
 import { FileTools, MAX_LINE_LENGTH } from "./tools/fileTools";
 import { RedGreen, unverifiedReport, type RedGreenReport } from "./redGreen";
@@ -119,6 +120,11 @@ export interface AgentTelemetry {
   patch: string;
   /** The commit the sandbox checked out; null with no repo, or an older sandbox service. */
   commitSha: string | null;
+  /**
+   * SHA-256 of the target repo's AGENTS.md and CLAUDE.md, for those present (src/instructionFiles.ts).
+   * Empty with neither file or no repo; absent if the run failed before they were read.
+   */
+  instructionFiles?: InstructionFileHashes;
   /** `unverified`: nothing to check the change against. `pending`: a red test was confirmed; see `redGreen`. */
   verification: Verification;
   /** What the factory's own red-green check found (src/redGreen.ts). */
@@ -199,6 +205,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
   const meter = new UsageMeter();
   let stepCounter = 0;
   let commitSha: string | null = null;
+  let instructionFiles: InstructionFileHashes | null = null;
   let testCommand: string | null = null;
 
   const record = (fields: Pick<AgentTelemetry, "patch" | "verification" | "redGreen" | "error">): AgentTelemetry => {
@@ -216,6 +223,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
       stepsCount: stepCounter,
       patch: fields.patch,
       commitSha,
+      ...(instructionFiles ? { instructionFiles } : {}),
       verification: fields.verification,
       redGreen: fields.redGreen,
       testCommand,
@@ -328,7 +336,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
   let agentStarted = false;
 
   try {
-    // 2. Read .gantry.yml (only a cloned repo has one) and run its setup commands.
+    // 2. Hash the repo's instruction files before setup or the agent can change them.
+    instructionFiles = repo ? await hashInstructionFiles(readOptionalFile) : {};
+
+    // Read .gantry.yml (only a cloned repo has one) and run its setup commands.
     const gantryYml = repo ? await readOptionalFile(GANTRY_CONFIG_PATH) : null;
     let config: GantryConfig;
     try {
