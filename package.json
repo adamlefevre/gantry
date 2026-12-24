@@ -5,6 +5,7 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm --prefix apps/control-plane run test"
+    "test": "npm --prefix apps/control-plane run test",
+    "gantry": "node scripts/gantry.mjs"
   }
 }
