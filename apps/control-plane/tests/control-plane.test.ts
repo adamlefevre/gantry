@@ -55,7 +55,7 @@ beforeAll(async () => {
     bindings: {
       MODAL_SANDBOX_URL: modalServer.url,
       AGENT_SANDBOX_TOKEN: "mock-token",
-      ANTHROPIC_API_KEY: "mock-key",
+      AI_GATEWAY_API_KEY: "mock-key",
       ANTHROPIC_BASE_URL: anthropicServer.url,
       GITHUB_API_URL: githubServer.url,
       GANTRY_API_TOKEN: API_TOKEN,
@@ -1003,7 +1003,7 @@ describe("GANTRY_MODEL and GANTRY_EFFORT", () => {
       bindings: {
         MODAL_SANDBOX_URL: modalServer.url,
         AGENT_SANDBOX_TOKEN: "mock-token",
-        ANTHROPIC_API_KEY: "mock-key",
+        AI_GATEWAY_API_KEY: "mock-key",
         ANTHROPIC_BASE_URL: anthropicServer.url,
         GANTRY_MODEL: "claude-haiku-5-5",
         GANTRY_EFFORT: "low",

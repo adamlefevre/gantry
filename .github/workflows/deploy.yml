@@ -156,14 +156,14 @@ jobs:
           HAS_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
           HAS_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
           HAS_AGENT_SANDBOX_TOKEN: ${{ secrets.AGENT_SANDBOX_TOKEN != '' }}
-          HAS_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          HAS_AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY != '' }}
           HAS_GANTRY_API_TOKEN: ${{ secrets.GANTRY_API_TOKEN != '' }}
           HAS_GANTRY_APP_ID: ${{ secrets.GANTRY_APP_ID != '' }}
           HAS_GANTRY_APP_PRIVATE_KEY: ${{ secrets.GANTRY_APP_PRIVATE_KEY != '' }}
           HAS_GANTRY_WEBHOOK_SECRET: ${{ secrets.GANTRY_WEBHOOK_SECRET != '' }}
         run: |
           missing=()
-          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AGENT_SANDBOX_TOKEN ANTHROPIC_API_KEY GANTRY_API_TOKEN; do
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AGENT_SANDBOX_TOKEN AI_GATEWAY_API_KEY GANTRY_API_TOKEN; do
             has="HAS_$name"
             [[ "${!has}" == "true" ]] || missing+=("$name")
           done
@@ -228,7 +228,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           AGENT_SANDBOX_TOKEN: ${{ secrets.AGENT_SANDBOX_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           GANTRY_API_TOKEN: ${{ secrets.GANTRY_API_TOKEN }}
           # Optional: a read-only GitHub token the Worker uses to fetch issues. Without one it calls
           # GitHub unauthenticated, which shares Cloudflare's IPs and often hits the rate limit (503).
@@ -241,7 +241,7 @@ jobs:
         run: |
           umask 077
           file="$RUNNER_TEMP/worker-secrets.json"
-          node -e 'const e = process.env; const s = {AGENT_SANDBOX_TOKEN: e.AGENT_SANDBOX_TOKEN, ANTHROPIC_API_KEY: e.ANTHROPIC_API_KEY, GANTRY_API_TOKEN: e.GANTRY_API_TOKEN}; if (e.GANTRY_GITHUB_TOKEN) s.GITHUB_TOKEN = e.GANTRY_GITHUB_TOKEN; if (e.GANTRY_APP_ID) Object.assign(s, {GITHUB_APP_ID: e.GANTRY_APP_ID, GITHUB_APP_PRIVATE_KEY: e.GANTRY_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: e.GANTRY_WEBHOOK_SECRET}); console.log(JSON.stringify(s))' > "$file"
+          node -e 'const e = process.env; const s = {AGENT_SANDBOX_TOKEN: e.AGENT_SANDBOX_TOKEN, AI_GATEWAY_API_KEY: e.AI_GATEWAY_API_KEY, GANTRY_API_TOKEN: e.GANTRY_API_TOKEN}; if (e.GANTRY_GITHUB_TOKEN) s.GITHUB_TOKEN = e.GANTRY_GITHUB_TOKEN; if (e.GANTRY_APP_ID) Object.assign(s, {GITHUB_APP_ID: e.GANTRY_APP_ID, GITHUB_APP_PRIVATE_KEY: e.GANTRY_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: e.GANTRY_WEBHOOK_SECRET}); console.log(JSON.stringify(s))' > "$file"
           npx wrangler secret bulk "$file"
           rm -f "$file"
 

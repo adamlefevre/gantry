@@ -28,7 +28,7 @@ function bindings(extra: Record<string, string> = {}) {
   return {
     MODAL_SANDBOX_URL: modal.url,
     AGENT_SANDBOX_TOKEN: "mock-token",
-    ANTHROPIC_API_KEY: "mock-key",
+    AI_GATEWAY_API_KEY: "mock-key",
     ANTHROPIC_BASE_URL: anthropic.url,
     GITHUB_API_URL: github.url,
     GANTRY_API_TOKEN: "api-token",
