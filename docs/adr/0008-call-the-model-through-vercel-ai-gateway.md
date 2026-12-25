@@ -11,8 +11,8 @@ The deployed Worker points the Anthropic SDK at Vercel AI Gateway (`ANTHROPIC_BA
 ## Consequences
 
 - `vercel/auto` is a router. When this was written, the gateway's model list gave it `google/gemini-4-neon`, `openai/gpt-6.2-sol` and `google/gemini-helium`, and no Claude model.
-- The loop still sends adaptive thinking, `output_config.effort` and `cache_control`. Whether the router accepts or ignores them has not been tested.
+- The loop still sends adaptive thinking, `output_config.effort` and `cache_control`. A five-turn tool loop against the gateway on 2026-12-24 accepted all three, took the thinking blocks back, and reported cache reads from the second turn. A real Gantry task has not been run.
 - Server-side refusal fallbacks are off: they are only sent for listed Claude model IDs.
-- A run's `costUsd` is null unless the response names a model in `pricing.json`.
+- A run's `costUsd` is null: responses name the model as `vercel/auto`, which `pricing.json` doesn't price.
 - Issue text and repo contents go to Vercel and to whichever provider the router picks.
 - A deploy of this change needs the gateway key in place first. With an Anthropic key, every run fails.
