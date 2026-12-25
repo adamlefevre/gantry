@@ -194,7 +194,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentTele
   onAgentConfig?.(resolved);
 
   const client = new Anthropic({
-    apiKey: env.ANTHROPIC_API_KEY,
+    apiKey: env.AI_GATEWAY_API_KEY,
     // Unset in production; the tests point it at the mock Anthropic server.
     baseURL: env.ANTHROPIC_BASE_URL || undefined
   });

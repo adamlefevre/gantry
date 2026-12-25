@@ -26,8 +26,8 @@ export interface Env {
   GANTRY_API_TOKEN?: string;
   MODAL_SANDBOX_URL: string;
   AGENT_SANDBOX_TOKEN: string;
-  /** Anthropic API key for the agent's model calls. Stays in the Worker; never sent to the sandbox. */
-  ANTHROPIC_API_KEY: string;
+  /** Vercel AI Gateway key for the agent's model calls (ADR 0008). Stays in the Worker; never sent to the sandbox. */
+  AI_GATEWAY_API_KEY: string;
   /** Claude model ID. Overrides `model` in agent-config.json for every run, without a code change. */
   GANTRY_MODEL?: string;
   /** Effort level per model turn (low, medium, high, xhigh or max). Overrides `effort` in agent-config.json. */

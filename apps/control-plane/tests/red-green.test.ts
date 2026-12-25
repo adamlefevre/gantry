@@ -67,7 +67,7 @@ async function run(marker: string, script: ScriptStep[], agentConfig: unknown = 
     env: {
       MODAL_SANDBOX_URL: modal.url,
       AGENT_SANDBOX_TOKEN: "mock-token",
-      ANTHROPIC_API_KEY: "mock-key",
+      AI_GATEWAY_API_KEY: "mock-key",
       ANTHROPIC_BASE_URL: anthropic.url,
     } as any,
     prompt: `${marker} fix it`,

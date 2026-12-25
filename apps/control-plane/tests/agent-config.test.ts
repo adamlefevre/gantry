@@ -95,7 +95,7 @@ describe("runAgentLoop with a candidate config", () => {
     ({
       MODAL_SANDBOX_URL: modal.url,
       AGENT_SANDBOX_TOKEN: "mock-token",
-      ANTHROPIC_API_KEY: "mock-key",
+      AI_GATEWAY_API_KEY: "mock-key",
       ANTHROPIC_BASE_URL: anthropic.url
     }) as any;
 

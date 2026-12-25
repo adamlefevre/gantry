@@ -6,7 +6,7 @@
 
 ## Decision
 
-The deployed Worker points the Anthropic SDK at Vercel AI Gateway (`ANTHROPIC_BASE_URL`) and asks for `vercel/auto` (`GANTRY_MODEL`), both in `wrangler.jsonc`. The `ANTHROPIC_API_KEY` secret holds an AI Gateway key. `agent-config.json` keeps its Claude default, which tests and a direct-to-Anthropic deploy use.
+The deployed Worker points the Anthropic SDK at Vercel AI Gateway (`ANTHROPIC_BASE_URL`) and asks for `vercel/auto` (`GANTRY_MODEL`), both in `wrangler.jsonc`. The key is the `AI_GATEWAY_API_KEY` secret. It replaces `ANTHROPIC_API_KEY`, with no fallback to the old name, so an Anthropic key left in place is never sent to the gateway. `agent-config.json` keeps its Claude default, which the tests use.
 
 ## Consequences
 
@@ -15,4 +15,4 @@ The deployed Worker points the Anthropic SDK at Vercel AI Gateway (`ANTHROPIC_BA
 - Server-side refusal fallbacks are off: they are only sent for listed Claude model IDs.
 - A run's `costUsd` is null: responses name the model as `vercel/auto`, which `pricing.json` doesn't price.
 - Issue text and repo contents go to Vercel and to whichever provider the router picks.
-- A deploy of this change needs the gateway key in place first. With an Anthropic key, every run fails.
+- A deploy of this change needs the gateway key in place first. Without `AI_GATEWAY_API_KEY`, every run fails.
