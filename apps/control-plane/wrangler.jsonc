@@ -33,7 +33,11 @@
     // Repos tasks may check out: comma-separated owner/name or owner/*. Empty refuses every repo task.
     "GANTRY_ALLOWED_REPOS": "adamlefevre/gantry-lakehouse,adamlefevre/gantry",
     // The issue label that starts a task through the GitHub App's webhook.
-    "GANTRY_TRIGGER_LABEL": "ready-for-agent"
+    "GANTRY_TRIGGER_LABEL": "ready-for-agent",
+    // The model is called through Vercel AI Gateway (ADR 0008), so the ANTHROPIC_API_KEY secret
+    // holds an AI Gateway key. Remove these two, and use an Anthropic key, to call Anthropic.
+    "ANTHROPIC_BASE_URL": "https://ai-gateway.vercel.sh",
+    "GANTRY_MODEL": "vercel/auto"
   }
   // GANTRY_API_TOKEN is a secret too: callers send it as "Authorization: Bearer <token>" on every /api route.
 }

@@ -10,7 +10,7 @@ No terminal handy? [Deploying from GitHub](#deploying-from-github) does sections
 
 1. **(you)** Create a [Modal](https://modal.com) account.
 2. **(you)** Create a [Cloudflare](https://dash.cloudflare.com) account. Enable R2 on it (the dashboard asks once).
-3. **(you)** Create an Anthropic API key in the [Claude Console](https://platform.claude.com/), under API keys, and add billing credit to its organization. The agent runs on Claude Opus 5.5 by default.
+3. **(you)** Create a [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) API key, ideally one just for Gantry with a budget. The deployed Worker calls the model through the gateway as `vercel/auto` (ADR 0008), and the key goes in `ANTHROPIC_API_KEY`. To call Anthropic directly instead, remove `ANTHROPIC_BASE_URL` and `GANTRY_MODEL` from `wrangler.jsonc` and use an Anthropic API key.
 4. Install the tools and sign in from a terminal at the repo root:
 
    ```bash
@@ -30,7 +30,7 @@ openssl rand -hex 32   # AGENT_SANDBOX_TOKEN: the Worker uses it to call the san
 openssl rand -hex 32   # GANTRY_API_TOKEN: you use it to call the Worker
 ```
 
-Paste them, and your Anthropic key, into `.env`. Never commit it or paste it into an issue or PR.
+Paste them, and your AI Gateway key, into `.env`. Never commit it or paste it into an issue or PR.
 
 ## 3. Sandbox service on Modal
 
@@ -54,7 +54,7 @@ cd apps/control-plane
 npx wrangler r2 bucket create gantry
 npx wrangler deploy --var MODAL_SANDBOX_URL:"$MODAL_SANDBOX_URL"
 npx wrangler secret put AGENT_SANDBOX_TOKEN            # paste the same value as in .env
-npx wrangler secret put ANTHROPIC_API_KEY              # your Anthropic key
+npx wrangler secret put ANTHROPIC_API_KEY              # your AI Gateway key
 npx wrangler secret put GANTRY_API_TOKEN
 cd ../..
 ```
@@ -67,7 +67,7 @@ curl -s -o /dev/null -w '%{http_code}\n' "$GANTRY_URL/api/tasks/ping/status"   #
 
 Gantry only checks out the repos named in `GANTRY_ALLOWED_REPOS` (comma-separated `owner/name` or `owner/*`; `wrangler.jsonc` sets `adamlefevre/gantry-lakehouse,adamlefevre/gantry`). A task for any other repo gets a 403, and with the list empty every repo task does. Edit the list in `wrangler.jsonc`, or pass `--var GANTRY_ALLOWED_REPOS:owner/name,owner/other` on every deploy. Tasks may name a branch, tag or commit SHA, but not a `refs/...` name such as `refs/pull/1/head`, so an outsider's pull request can't run as the repo's own code.
 
-Optional, on the deploy command: `--var GANTRY_MODEL:<id>` switches the Claude model (default `claude-opus-5-5`; any Claude 4.6 or later model works, such as `claude-sonnet-5-5`), and `--var GANTRY_EFFORT:<level>` sets how hard it thinks (`low`, `medium` (the default), `high`, `xhigh` or `max`). Like `MODAL_SANDBOX_URL`, pass them on every deploy.
+Optional, on the deploy command: `--var GANTRY_MODEL:<id>` switches the model (`wrangler.jsonc` sets `vercel/auto`; a gateway model is named like `anthropic/claude-opus-5.5`), and `--var GANTRY_EFFORT:<level>` sets how hard it thinks (`low`, `medium` (the default), `high`, `xhigh` or `max`). Like `MODAL_SANDBOX_URL`, pass them on every deploy.
 
 ## 5. The first live run
 
@@ -88,7 +88,7 @@ The Deploy workflow (`.github/workflows/deploy.yml`) does sections 3 and 4, and 
 
 1. **(you)** On Modal's website: **Settings > API Tokens > New Token**. Keep the token ID and secret.
 2. **(you)** On Cloudflare's dashboard: **My Profile > API Tokens > Create Token**, with the **Edit Cloudflare Workers** template. Make sure it includes **Workers R2 Storage: Edit**, and add it if not. Also copy your **Account ID** from the account's home page.
-3. **(you)** Get an Anthropic API key as in section 1.
+3. **(you)** Get an AI Gateway API key as in section 1.
 4. **(you)** Make two long random tokens for `AGENT_SANDBOX_TOKEN` and `GANTRY_API_TOKEN`. A 40-character password from a password manager works.
 5. **(you)** On GitHub, in the repo's **Settings > Environments**, create an environment named `production`. Under **Deployment branches and tags**, choose **Selected branches and tags** and add `main`, so no other branch can use its secrets. Then, under **Environment secrets**, add each of these (not as repository secrets, which every workflow and branch could read):
 
@@ -96,7 +96,7 @@ The Deploy workflow (`.github/workflows/deploy.yml`) does sections 3 and 4, and 
    |---|---|
    | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | the Modal token from step 1 |
    | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | the Cloudflare token and account ID from step 2 |
-   | `ANTHROPIC_API_KEY` | your Anthropic key |
+   | `ANTHROPIC_API_KEY` | your AI Gateway key |
    | `AGENT_SANDBOX_TOKEN`, `GANTRY_API_TOKEN` | the two tokens from step 4 |
    | `GANTRY_APP_ID`, `GANTRY_APP_PRIVATE_KEY`, `GANTRY_WEBHOOK_SECRET` (optional) | the GitHub App that turns a labeled issue into a draft PR: `docs/github-app.md` |
    | `GANTRY_GITHUB_TOKEN` (optional, recommended) | a GitHub fine-grained token, read-only: **Settings > Developer settings > Fine-grained tokens**, repository access to gantry-lakehouse, permissions **Issues: Read** (Metadata: Read comes with it). The Worker uses it to fetch issues; without it GitHub often rate-limits Cloudflare's shared IPs |
@@ -119,6 +119,6 @@ If you also deploy from a terminal, keep the tokens in `.env` the same as the Gi
 - **`Failed to initialize Modal Sandbox` in the steps or logs:** check `MODAL_SANDBOX_URL` (passed with `--var`) and that both sides have the same `AGENT_SANDBOX_TOKEN`.
 - **`Setup command failed`:** the target repo's `.gantry.yml` setup didn't work in the sandbox image. The step's stderr is in `/api/tasks/<id>/steps`.
 - **`The Worker refused the task: ... GitHub API rate limit reached` (503):** the Worker fetched the issue without a token and GitHub limited it. Add `GANTRY_GITHUB_TOKEN` (step 5) and run Deploy again.
-- **An Anthropic error** (`401`, `403` or `429` in the logs): check `ANTHROPIC_API_KEY` and that its organization has credit. `The model declined to continue` means Claude refused the task, even after its fallback model tried; try a different issue.
+- **An Anthropic error** (`401`, `403` or `429` in the logs): check `ANTHROPIC_API_KEY` and that its Vercel team has AI Gateway credit. `The model declined to continue` means Claude refused the task, even after its fallback model tried; try a different issue.
 - **The task stays RUNNING, or stops with no telemetry:** the agent loop runs in the Durable Object's `waitUntil`, which Cloudflare can cut short on long runs. Making runs resumable is rollout step 4, slices 1, 3 and 4 (`docs/design-notes/04-rollout-step-4-plan.md`). Try a smaller issue meanwhile.
-- **Costs:** each run uses Claude tokens and Modal sandbox time. Claude Opus 5.5 costs $4 per million input tokens and $20 per million output tokens, and the loop caches the conversation so each turn re-reads it at $0.20 per million (writing it to the cache costs $5). `GANTRY_EFFORT:low` or `GANTRY_MODEL:claude-sonnet-5-5` ($2 and $10) costs less, and `GANTRY_EFFORT:high` costs more. Each run's telemetry and task row record its cost (`costUsd`, from `apps/control-plane/pricing.json`) and token split; the Claude Console's usage page shows what the key actually spent. Each task stops after 3,000,000 tokens (`budgets.maxTotalTokens` in `agent-config.json`), and a second start on a task ID that is still running gets a 409. To cap the total too, create the key in its own Claude Console workspace and set a monthly spend limit on that workspace. Delete the deployments (`modal app stop agent-sandbox-service`, `npx wrangler delete`) if you stop using them.
+- **Costs:** with `vercel/auto` the gateway picks the model per request, and `costUsd` is null unless the response names a model in `pricing.json`; read the spend in Vercel's AI Gateway usage. The figures that follow are for calling Claude directly. Each run uses model tokens and Modal sandbox time. Claude Opus 5.5 costs $4 per million input tokens and $20 per million output tokens, and the loop caches the conversation so each turn re-reads it at $0.20 per million (writing it to the cache costs $5). `GANTRY_EFFORT:low` or `GANTRY_MODEL:claude-sonnet-5-5` ($2 and $10) costs less, and `GANTRY_EFFORT:high` costs more. Each run's telemetry and task row record its cost (`costUsd`, from `apps/control-plane/pricing.json`) and token split; the Claude Console's usage page shows what the key actually spent. Each task stops after 3,000,000 tokens (`budgets.maxTotalTokens` in `agent-config.json`), and a second start on a task ID that is still running gets a 409. To cap the total too, create the key in its own Claude Console workspace and set a monthly spend limit on that workspace. Delete the deployments (`modal app stop agent-sandbox-service`, `npx wrangler delete`) if you stop using them.
