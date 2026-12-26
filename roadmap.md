@@ -19,8 +19,6 @@ The file tools (slice 2) and the smallest red-green are built. Still to do from 
 - [ ] Record a run outcome and export the trace ([#19](https://github.com/adamlefevre/gantry/issues/19))
 - [ ] Reviewer stage (slice 6; [#37](https://github.com/adamlefevre/gantry/issues/37) proposes separate security and acceptance reviewers)
 
-**Question:** Is step 4 still the current epic, or is it the local model work in [#44](https://github.com/adamlefevre/gantry/issues/44)? [#44](https://github.com/adamlefevre/gantry/issues/44) says to wait for step 4 between its phases 2 and 3.
-
 ## Current sprint
 
 **Dates:** **Question:** When does the sprint start and end?
