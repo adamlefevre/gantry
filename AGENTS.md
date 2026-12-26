@@ -49,6 +49,10 @@ gantry/
 - Target-repo content (issues, `.gantry.yml`, code) is untrusted. It runs only inside the sandbox.
 - Tests stay offline: Miniflare plus the mock Modal, GitHub and Anthropic servers. No test may call a real external service.
 
+## Roadmap
+
+Read `roadmap.md` before starting work. In the pull request that finishes a task, move it to Done with the date and PR link. Don't set epics, sprint dates or priorities yourself; write a `**Question:**` for the owner.
+
 ## Agent skills
 
 ### Issue tracker
